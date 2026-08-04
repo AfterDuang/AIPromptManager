@@ -1,0 +1,10 @@
+{
+  "profiles": {
+    "AIPromptManager (Package)": {
+      "commandName": "MsixPackage"
+    },
+    "AIPromptManager (Unpackaged)": {
+      "commandName": "Project"
+    }
+  }
+}

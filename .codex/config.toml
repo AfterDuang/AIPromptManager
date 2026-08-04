@@ -1,0 +1,14 @@
+[agents]
+enabled = true
+max_concurrent_threads_per_session = 4
+interrupt_message = true
+
+# 不固定子 Agent 模型和推理强度，使其继承主 Agent 或当前任务的选择，
+# 避免项目配置因模型更新而失效。
+
+[mcp_servers.vs_mcp_calvin]
+url = "http://localhost:5050"
+enabled = true
+required = false
+startup_timeout_sec = 10
+tool_timeout_sec = 120

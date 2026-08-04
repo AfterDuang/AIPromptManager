@@ -1,0 +1,185 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ResourceDictionary
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Default">
+            <SolidColorBrush x:Key="ShellBrush" Color="#0F1012" />
+            <SolidColorBrush x:Key="RailBrush" Color="#151619" />
+            <SolidColorBrush x:Key="SurfaceBrush" Color="#181A1F" />
+            <SolidColorBrush x:Key="AppRaisedSurfaceBrush" Color="#1C1E23" />
+            <SolidColorBrush x:Key="AppOverlaySurfaceBrush" Color="#191B20" />
+            <SolidColorBrush x:Key="AppSubtleFillBrush" Color="#202228" />
+            <SolidColorBrush x:Key="AppSelectionFillBrush" Color="#1C2A3A" />
+            <SolidColorBrush x:Key="AppSelectionStrokeBrush" Color="#73BDF2" />
+            <SolidColorBrush x:Key="SurfaceHoverBrush" Color="#202228" />
+            <SolidColorBrush x:Key="SurfacePressedBrush" Color="#272A31" />
+            <SolidColorBrush x:Key="SelectedBrush" Color="#292C32" />
+            <SolidColorBrush x:Key="StrokeBrush" Color="#2B2E34" />
+            <SolidColorBrush x:Key="PrimaryBrush" Color="#F4F5F6" />
+            <SolidColorBrush x:Key="SecondaryBrush" Color="#A9ADB5" />
+            <SolidColorBrush x:Key="TertiaryBrush" Color="#777C86" />
+            <SolidColorBrush x:Key="FocusBrush" Color="#9CC2FF" />
+            <SolidColorBrush x:Key="DangerBrush" Color="#FF8585" />
+            <SolidColorBrush x:Key="DangerSurfaceBrush" Color="#342326" />
+            <SolidColorBrush x:Key="SuccessBrush" Color="#7AD6A1" />
+            <SolidColorBrush x:Key="WarningBrush" Color="#E8C277" />
+            <SolidColorBrush x:Key="WarningSurfaceBrush" Color="#2B261C" />
+            <SolidColorBrush x:Key="WarningStrokeBrush" Color="#9E814E" />
+            <SolidColorBrush x:Key="CanvasDotBrush" Color="#647080" />
+            <SolidColorBrush x:Key="CanvasStageGroupStrokeBrush" Color="#4A505A" />
+            <SolidColorBrush x:Key="AccentButtonBackground" Color="#F4F5F6" />
+            <SolidColorBrush x:Key="AccentButtonBackgroundPointerOver" Color="#E7E8EA" />
+            <SolidColorBrush x:Key="AccentButtonBackgroundPressed" Color="#CBCDD1" />
+            <SolidColorBrush x:Key="AccentButtonForeground" Color="#101114" />
+            <SolidColorBrush x:Key="AccentButtonForegroundPointerOver" Color="#101114" />
+            <SolidColorBrush x:Key="AccentButtonForegroundPressed" Color="#101114" />
+            <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#202228" />
+            <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#272A31" />
+            <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#F4F5F6" />
+            <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#F4F5F6" />
+            <SolidColorBrush x:Key="FocusVisualPrimaryBrush" Color="#9CC2FF" />
+            <SolidColorBrush x:Key="FocusVisualSecondaryBrush" Color="#0F1012" />
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="HighContrast">
+            <SolidColorBrush x:Key="ShellBrush" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="RailBrush" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="SurfaceBrush" Color="{ThemeResource SystemColorButtonFaceColor}" />
+            <SolidColorBrush x:Key="AppRaisedSurfaceBrush" Color="{ThemeResource SystemColorButtonFaceColor}" />
+            <SolidColorBrush x:Key="AppOverlaySurfaceBrush" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="AppSubtleFillBrush" Color="{ThemeResource SystemColorButtonFaceColor}" />
+            <SolidColorBrush x:Key="AppSelectionFillBrush" Color="{ThemeResource SystemColorButtonFaceColor}" />
+            <SolidColorBrush x:Key="AppSelectionStrokeBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="SurfaceHoverBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="SurfacePressedBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="SelectedBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="StrokeBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="PrimaryBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="SecondaryBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="TertiaryBrush" Color="{ThemeResource SystemColorGrayTextColor}" />
+            <SolidColorBrush x:Key="FocusBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="DangerBrush" Color="{ThemeResource SystemColorHotlightColor}" />
+            <SolidColorBrush x:Key="DangerSurfaceBrush" Color="{ThemeResource SystemColorButtonFaceColor}" />
+            <SolidColorBrush x:Key="SuccessBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="WarningBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="WarningSurfaceBrush" Color="{ThemeResource SystemColorButtonFaceColor}" />
+            <SolidColorBrush x:Key="WarningStrokeBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="CanvasDotBrush" Color="{ThemeResource SystemColorGrayTextColor}" />
+            <SolidColorBrush x:Key="CanvasStageGroupStrokeBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="AccentButtonBackground" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="AccentButtonBackgroundPointerOver" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="AccentButtonBackgroundPressed" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="AccentButtonForeground" Color="{ThemeResource SystemColorHighlightTextColor}" />
+            <SolidColorBrush x:Key="AccentButtonForegroundPointerOver" Color="{ThemeResource SystemColorHighlightTextColor}" />
+            <SolidColorBrush x:Key="AccentButtonForegroundPressed" Color="{ThemeResource SystemColorHighlightTextColor}" />
+            <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="{ThemeResource SystemColorHighlightTextColor}" />
+            <SolidColorBrush x:Key="ButtonForegroundPressed" Color="{ThemeResource SystemColorHighlightTextColor}" />
+            <SolidColorBrush x:Key="FocusVisualPrimaryBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="FocusVisualSecondaryBrush" Color="{ThemeResource SystemColorWindowColor}" />
+        </ResourceDictionary>
+    </ResourceDictionary.ThemeDictionaries>
+
+    <!-- App-owned semantic corner radii. Keep native window chrome and true system internals untouched. -->
+    <CornerRadius x:Key="AppCornerRadiusSurface">16</CornerRadius>
+    <CornerRadius x:Key="AppCornerRadiusCard">12</CornerRadius>
+    <CornerRadius x:Key="AppCornerRadiusInset">10</CornerRadius>
+    <CornerRadius x:Key="AppCornerRadiusControl">8</CornerRadius>
+    <CornerRadius x:Key="AppCornerRadiusCompact">6</CornerRadius>
+    <CornerRadius x:Key="AppCornerRadiusPill">999</CornerRadius>
+
+    <Style TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="Segoe UI Variable Text" />
+    </Style>
+
+    <Style x:Key="AppNavigationViewItemStyle" TargetType="NavigationViewItem">
+        <Setter Property="CornerRadius" Value="{StaticResource AppCornerRadiusControl}" />
+    </Style>
+
+    <Style x:Key="AppListViewItemStyle" TargetType="ListViewItem">
+        <Setter Property="CornerRadius" Value="{StaticResource AppCornerRadiusInset}" />
+        <Setter Property="UseSystemFocusVisuals" Value="True" />
+    </Style>
+
+    <Style x:Key="AppInfoBarStyle" TargetType="InfoBar">
+        <Setter Property="CornerRadius" Value="{StaticResource AppCornerRadiusCard}" />
+    </Style>
+
+    <Style x:Key="AppExpanderStyle" TargetType="Expander">
+        <Setter Property="CornerRadius" Value="{StaticResource AppCornerRadiusCard}" />
+    </Style>
+
+    <Style x:Key="AppDialogButtonStyle" TargetType="Button">
+        <Setter Property="MinHeight" Value="40" />
+        <Setter Property="Padding" Value="18,8" />
+        <Setter Property="CornerRadius" Value="{StaticResource AppCornerRadiusControl}" />
+        <Setter Property="UseSystemFocusVisuals" Value="True" />
+    </Style>
+
+    <Style x:Key="RailIconButtonStyle" TargetType="Button">
+        <Setter Property="Width" Value="40" />
+        <Setter Property="Height" Value="40" />
+        <Setter Property="MinWidth" Value="40" />
+        <Setter Property="MinHeight" Value="40" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="HorizontalAlignment" Value="Center" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="CornerRadius" Value="{StaticResource AppCornerRadiusCompact}" />
+        <Setter Property="Foreground" Value="{ThemeResource SecondaryBrush}" />
+        <Setter Property="UseSystemFocusVisuals" Value="True" />
+    </Style>
+
+    <Style x:Key="DeleteButtonStyle" TargetType="Button">
+        <Setter Property="Width" Value="40" />
+        <Setter Property="Height" Value="40" />
+        <Setter Property="MinWidth" Value="40" />
+        <Setter Property="MinHeight" Value="40" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="CornerRadius" Value="{StaticResource AppCornerRadiusCompact}" />
+        <Setter Property="Foreground" Value="{ThemeResource DangerBrush}" />
+        <Setter Property="UseSystemFocusVisuals" Value="True" />
+    </Style>
+
+    <Style x:Key="SurfaceCardStyle" TargetType="Border">
+        <Setter Property="Background" Value="{ThemeResource SurfaceBrush}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource StrokeBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="{StaticResource AppCornerRadiusCard}" />
+    </Style>
+
+    <Style x:Key="PageTitleStyle" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="32" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{ThemeResource PrimaryBrush}" />
+    </Style>
+
+    <Style x:Key="PanelTitleStyle" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="24" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{ThemeResource PrimaryBrush}" />
+    </Style>
+
+    <Style x:Key="CardTitleStyle" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="17" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{ThemeResource PrimaryBrush}" />
+    </Style>
+
+    <Style x:Key="SectionTitleStyle" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="15" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{ThemeResource PrimaryBrush}" />
+    </Style>
+
+    <Style x:Key="CaptionTextStyle" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="Foreground" Value="{ThemeResource TertiaryBrush}" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+</ResourceDictionary>
+

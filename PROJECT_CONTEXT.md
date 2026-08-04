@@ -1,0 +1,325 @@
+# AIPromptManager 项目上下文
+
+最后更新：2026-08-02
+
+## 1. 项目目标与当前状态
+
+`AIPromptManager` 是面向 AI 短视频制作人员的 Windows 桌面端提示词与项目工作流管理工具。当前产品以“项目中心 + 固定工作台 + 独立设置窗口”为主结构，使用固定深色、接近 Codex 桌面端的 WinUI 3 界面。
+
+项目中心仍是完整且独立的项目管理入口，负责创建、删除、搜索、排序、计数、显式打开和双击打开项目。左侧固定“工作台”是并行入口，不替代项目中心的新建项目能力：没有当前项目时进入临时剧本工作台；已有当前项目时回到该项目工作台。
+
+工作台在同一可缩放、可平移且可滚动的横向画布中呈现短视频生产链路：左侧剧本、中间逐镜头分镜、右侧唯一的 canonical 参考图设定；画布外可停靠右侧创作 Agent 面板，收起后面板完全退出布局并把宽度还给画布。每个镜头和每张参考设定都是独立完整卡片并保持直接编辑；Agent 先生成只读候选提案，只有用户选择“应用修改”才写入目标卡片。阶段之间只显示固定的“生成分镜”和“生成参考设定”箭头，不绘制卡片到卡片的动态关系线；镜头卡直接列出关联参考设定名称，参考设定卡直接列出使用它的镜头编号。参考图设定描述人物、服装、道具、地点、载具、风格等需要保持一致的视觉资产，不再使用旧版“每个镜头一张图片提示词”的产品语义。用户可以为参考设定导入自己的 PNG/JPEG 参考图片。
+
+上游内容可以重新打开编辑。重新编辑剧本会清空分镜、参考设定及其本地图片副本；重新编辑分镜会保留剧本和分镜草稿、清空参考设定及其本地图片副本。回退本身不调用模型，用户再次确认上游后才按检查点重新生成后续链路。
+
+项目元数据、完整工作台和参考图片附件持久化到项目目录；供应商配置使用当前 Windows 用户 DPAPI 整体加密。应用保留原有默认项目与供应商路径，并允许用户选择父目录，在下次启动时把两类数据统一迁移到其下的 `AIPromptManager` 目录；迁移校验成功前继续使用原位置，旧数据不会自动删除。工作台真实生成目前只支持已启用的 OpenAI-compatible 供应商和非流式 `/chat/completions`：每个新工作台先读取设置中的默认供应商、默认模型和默认思考行为，用户可在工作台顶栏仅为当前进程中的该工作台临时切换供应商模型与思考强度；切换不写回设置、不进入项目文件，新建工作台仍从设置默认值初始化。供应商设置可用一次极小真实请求分别验证 OpenAI-compatible、Anthropic Messages、Gemini Native、Azure OpenAI 和 Ollama Native，界面不伪造连接成功、模型可用性或生成结果。
+
+## 2. 技术基线
+
+- 解决方案：`AIPromptManager.slnx`
+- 项目：`AIPromptManager.csproj`
+- 应用类型：WinUI 3 单项目桌面应用
+- 语言与运行时：C# / `.NET 8`
+- 目标框架：`net8.0-windows10.0.19041.0`
+- 最低 Windows 版本：`10.0.17763.0`
+- 平台：x86、x64、ARM64
+- 主要依赖：
+  - `Microsoft.WindowsAppSDK` 2.3.1
+  - `Microsoft.Windows.SDK.BuildTools` 10.0.28000.2270
+- 启动配置：Packaged 与 Unpackaged
+- 发布配置：x86、x64、ARM64 文件系统发布；项目的非 Debug 默认值启用 ReadyToRun 与 trimming，但 `win-x64.pubxml` 为免安装分发显式启用 `WindowsPackageType=None`、`.NET/Windows App SDK self-contained` 并关闭 trimming，避免当前存储 JSON 路径的 IL2026 裁剪风险
+- 当前切片没有新增 NuGet、项目、数据库、服务器、清单能力或发布设置。
+
+## 3. 已批准的产品与数据契约
+
+### 3.1 项目中心与固定工作台
+
+- 项目摘要公开不可变的 `Id: Guid` 和 `Name: string`。
+- 名称创建前执行 `Trim()`；裁剪后必须为 1–80 个字符且不能包含 CR/LF。
+- 重名判断使用 `StringComparer.OrdinalIgnoreCase`；创建与重名判断是原子操作。
+- 项目中心的“新建项目”入口、删除入口、显式“打开”按钮和双击打开全部保留。
+- 项目中心新建项目继续走 `IProjectService.CreateProjectAsync`，创建一个 `Brief` 阶段的真实项目；它不会被固定“工作台”路径替代。
+- 固定“工作台”在没有当前项目时只显示手工剧本卡，用户填写标题、时长和正文。
+- 临时剧本确认时先调用 `CreateProjectFromScriptAsync`，按剧本标题创建并持久化真实 `ScriptDraft` 项目，然后才调用 Agent 拆分分镜。
+- 如果后续模型请求失败，已创建的真实项目与手工剧本仍保留，不回退为临时状态，也不伪造分镜。
+- 删除只按项目 `Id` 执行；删除确认属于 UI 职责。
+
+### 3.2 工作台阶段与单卡行为
+
+阶段依次为：
+
+```text
+Brief → ScriptDraft → ShotDraft → ReferenceAssetsReady
+```
+
+- `Brief`：真实项目最初的需求输入区。
+- `ScriptDraft`：剧本包含标题、1–600 秒时长和正文。
+- `ShotDraft`：每个镜头有独立卡片，包含连续序号、`start-ends` 时间范围、描述和镜头提示词。镜头必须从 0 秒开始、连续且无重叠地覆盖剧本总时长。
+- `ReferenceAssetsReady`：每张参考图设定有稳定 Guid、连续序号、类型、名称、描述、来源镜头、生成提示词和 0–8 张参考图片。
+- 参考图设定类型包括 `Character`、`Outfit`、`Prop`、`Location`、`Vehicle`、`Creature`、`Graphic`、`VisualStyle` 和 `Other`。
+- 同一类型与名称按大小写无关去重；来源镜头必须存在、严格递增且不重复。
+- 参考图设定允许 0–100 项；0 项是合法完成态。
+- 剧本、单个镜头和单张参考设定均可作为 Agent 修订目标；目标身份与当时的显示名称快照进入会话历史，目标后来删除或同序号重建时不得把旧历史重新绑定到新目标。
+- 直接编辑采用 500ms 防抖自动保存；右侧 Agent 输入框中的未发送要求不进入项目文件。
+- Agent 修订采用 `PrepareRevisionAsync` → `ApplyRevisionAsync` / `DiscardRevisionAsync` 两段式流程。Prepare 只生成候选并持久化会话状态，不修改工作台内容；Apply 完成业务校验和乐观修订号核对后才原子写入目标；Discard 只解决会话提案，不改工作台。
+- 模型超时、限流、配置缺失、响应无效、提案过期、工作台已变化或存储失败时保留当前编辑，不创建部分下游、不伪造成功。
+
+### 3.3 多对多工作台画布与参考图片
+
+- 主工作区固定为从左到右的“剧本 → 分镜 → 参考设定”拓扑：剧本只显示一份，镜头按序号组成纵向卡片列，全部 canonical 参考设定在右侧组成独立卡片列；完整编辑卡片不会退化为蓝图节点。
+- 每份 canonical 参考设定在画布中只显示一次。`SourceShotSequences` 定义镜头与参考设定的多对多关系：一个镜头可以连接多张参考设定，一张参考设定也可以由多个镜头共享；项目 DTO、Agent 命令和持久化仍只保存一份参考设定数据。
+- 剧本、分镜和参考设定之间仅显示两个固定、不可交互且不随选择变化的阶段连接器：“生成分镜”和“生成参考设定”。连接器容器铺满各自 152 DIP 阶段空隙并水平居中，箭头与标签均使用现有青蓝高亮主题色；不绘制剧本到首镜头或镜头到参考设定的卡片级 `Path`。
+- 多对多关系只通过卡片内摘要表达：镜头卡显示“关联参考设定：待生成 / 无 / 名称列表”，参考设定卡显示“用于镜头：编号列表 / 未用于任何镜头”。参考设定名称编辑后，相关镜头摘要实时刷新。
+- 卡片选择继续服务 Agent 当前上下文，并以选中描边和相关卡片轻量描边反馈关系；选择卡片、切换 Agent 焦点、滚动或缩放都不会生成或改变阶段箭头。点击画布空白或按 `Esc` 仍可清除 Agent 目标。
+- 画布支持 20%–200% 缩放并以指针位置为中心：画布非滚动编辑区可直接滚轮缩放，`Ctrl`+滚轮可在任意区域缩放；中键或 `Space`+左键可拖动画布。右下角固定 HUD 提供缩小、当前比例、放大、适应全部及快捷键提示，HUD 不随画布内容移动。
+- 工作台画布以低对比点阵提供空间参照：点阵锚定画布世界坐标，平移时相位随内容移动、缩放时点距随 `ZoomFactor` 改变；四边渐隐固定在当前可见画布视口，只淡化点阵，不淡化卡片、分组框、阶段连接器、HUD 或画布外 Agent 面板。
+- 剧本、分镜和参考设定各自使用统一的 16 DIP 虚线框对所属卡片区分组；阶段标题、状态、重新编辑/确认按钮和连接器均位于框外。参考设定合法 0 项完成态仍显示在参考设定卡片框内，长列表由外层画布滚动承载，不增加阶段内部滚动。
+- 右侧 Agent 面板位于画布缩放和平移区域之外，唯一切换按钮固定在工作台顶栏最右侧；真实项目标题为“项目名 Agent”，临时工作台为“工作台 Agent”。展开态按钮向右表示收起，折叠态按钮向左表示展开，动作名和 Tooltip 与图标语义一致。`Brief` 阶段每次进入时默认收起；用户手动展开后，可见工作区不小于 640 DIP 时采用安全停靠并排，低于 1000 DIP 时面板宽度最多为 360 DIP，同时初始 Composer 切换为紧凑页脚；低于 640 DIP 时才使用覆盖式面板。`ScriptDraft` 及后续阶段保留原行为：宽窗口以 384 DIP 停靠，小于 1000 DIP 时以最大 360 DIP 覆盖；收起时面板设为 `Collapsed`、布局列宽与间距归零，返回宽布局时恢复用户此前的宽屏偏好。窄窗口仍保持相同的左到右画布拓扑，通过缩放、平移和水平/垂直滚动访问后续阶段。
+- 每张参考设定最多保存 8 张图片，单张最大 15 MiB，支持 `.png`、`.jpg`、`.jpeg`。
+- 导入时校验扩展名、PNG/JPEG 文件头、大小和数量；应用将文件复制到项目目录，不依赖原始外部路径。
+- 图片存储路径固定为：
+
+```text
+<ProjectRoot>\<ProjectId:N>\references\<ReferenceAssetId:N>\<ImageId:N>.<ext>
+```
+
+- `project.json` 只保存安全相对路径、稳定图片 Guid、原始文件名和大小；工作区 DTO 读取时得到项目内绝对路径。
+- 图片预览异步解码并通过 OneWay 绑定刷新；移除图片先持久化元数据，再 best-effort 删除本地副本。
+- 重新编辑剧本或分镜成功落盘后，best-effort 清理该项目的 `references` 目录。
+
+### 3.4 可逆链路
+
+```text
+ReferenceAssetsReady
+├─ 重新编辑分镜 → ShotDraft，保留剧本和分镜，清除参考设定与附件
+└─ 重新编辑剧本 → ScriptDraft，保留剧本，清除分镜、参考设定与附件
+
+ShotDraft
+└─ 重新编辑剧本 → ScriptDraft，保留剧本，清除分镜
+```
+
+- 回退对话框默认取消，明确提示被清除的范围和本地图片副本。
+- 用户取消时不调用服务、不写盘、不调用模型。
+- 用户确认后在项目锁内验证 `ExpectedStage`、构造候选状态并原子写盘；只有落盘成功后 UI 才切换。
+- 回退命令本身不调用模型。重新确认剧本只生成分镜；重新确认分镜只生成参考图设定，保留两个人工检查点。
+
+### 3.5 项目持久化与兼容性
+
+- 当前项目格式为 schema v4。每个项目独占 `<ProjectRoot>\<ProjectId:N>\project.json`，上一份有效主文件通过正常原子替换保存在 `project.json.bak`。
+- Packaged 使用 `ApplicationData.Current.LocalFolder\Project`。Unpackaged 优先使用 `AppContext.BaseDirectory\Project`，不可写且没有需要保护的既有数据时回退到 `%LOCALAPPDATA%\AIPromptManager\Project`。
+- 临时文件与目标同目录；完整写入、`Flush(true)` 后使用 `File.Replace` 或 `File.Move` 原子提交。
+- schema v1、v2、v3 使用彼此独立的只读兼容类型先完成结构校验，再映射为当前内存状态；仅打开旧项目不会改写文件，第一次后续成功保存才写入 v4，并由正常替换流程把旧主文件保留为 `.bak`。
+- v1/v2 的旧逐镜头图片提示词只参与旧格式完整性校验，不进入当前 v4 DTO、工作台 UI、Agent 输入或后续 v4 写回。
+- 新项目首次持久化的 `WorkspaceRevision` 为 1，v1–v3 映射为 0；只有剧本、镜头、参考设定、阶段或附件等实际工作台内容变化才递增。聊天写入和内容相同的自动保存不得递增。
+- 未知未来 schema、重复或无法确认的版本字段不会读取旧备份覆盖，也不会自动降级写回。
+- 主备份均不可用、存储不可访问或既有安装目录数据不可写时返回明确错误，不伪装为空列表或成功。
+- 删除项目递归删除精确 Guid 目录；权限或 I/O 错误不会被折叠为 `NotFound`。
+
+### 3.6 统一应用数据存储与迁移
+
+- 用户选择的是父目录；实际自定义应用数据根固定为 `<SelectedParent>\AIPromptManager`，不会允许用户另行指定应用根名称。
+- 自定义根目录结构固定为：
+
+```text
+<AIPromptManager>\
+├─ storage-manifest.v1.json
+├─ Project\
+└─ Providers\
+   ├─ provider-settings.v1.dat
+   └─ provider-settings.v1.dat.bak
+```
+
+- `Project` 保留完整项目 JSON、备份和项目内参考图片附件；`Providers` 保存供应商设置主文件与备份。供应商文档仍由 Windows DPAPI CurrentUser 整体加密，迁移时复制原 ciphertext，不解密后重新落盘。
+- 未启用自定义位置时继续使用现有平台默认路径：项目和供应商路径分别以各自解析结果为权威源；`ActiveDataRootPath` 为空，`IsCustomLocation` 为 `false`，不得把两个默认位置虚构成一个统一根目录。
+- 固定控制文件 `%LOCALAPPDATA%\AIPromptManager\storage-bootstrap.v1.json` 及其备份只保存 schema、active、pending、migration ID 和安全错误码，不保存项目内容、供应商配置或 API Key。
+- 选择新位置只完成路径、写入能力、目标占用和物理重叠校验，然后原子记录 pending；当前进程不复制数据、不切换 Store，并继续使用旧位置。失败的 pending 可以由新的位置选择替换。
+- 应用下次启动时先取得进程生命周期独占租约，再解析或访问项目与供应商数据；迁移在创建 Project Store、Provider Store 和模型服务之前完成，第二实例不能访问或探测这些数据路径。
+- 迁移在目标同级创建当前 migration ID 专属的 staging 目录，复制项目和供应商主备文件，逐文件核对长度与 SHA-256，并分别执行 `ProjectJsonStore` 和 DPAPI Provider Store 的只读语义校验。全部通过后才以同父目录 rename 启用 final target，再原子提交 active bootstrap。
+- 源目录始终保留。目标已存在时不合并、不覆盖；只有 migration ID、词法目标、物理目标和目录身份均匹配的 owned final 才能作为崩溃恢复结果继续校验。
+- 自动清理只允许删除由 target 与 migration ID 内部派生、marker 和目录身份均匹配且不含 reparse point 的精确 staging sibling；final target 即使 bootstrap 提交失败也不得自动删除。
+- 迁移、校验或 bootstrap 提交失败时继续使用旧 active 路径并保留 pending 与 migration ID，供下次启动重试；无法证明 bootstrap 主备状态时进入 `Unavailable`，不得猜测位置。
+- 自定义 active 根、`Project` 或 `Providers` 当前不可访问、不可写、物理层级不一致或包含不安全的 reparse ancestor 时，应用进入 `Unavailable`，不得静默回退默认目录。
+
+### 3.7 LLM 供应商设置
+
+- 内置 16 个常见供应商预设和 3 个自定义兼容预设，共 19 项；不硬编码模型 ID。
+- 用户可配置显示名称、启用/默认状态、Base URL、鉴权、API Key、自定义 Header、超时、重试和多个结构化模型。
+- 模型可配置 `ModelId`、显示名称、上下文窗口、最大输出、推理能力、默认思考开关和思考强度。
+- API Key 不通过公开 DTO 回读；编辑时留空为保留、输入为替换，显式操作才会移除。
+- 设置作为 DPAPI 加密的完整 JSON 文档原子保存并保留备份；公开状态只暴露 `HasApiKey`。
+- 保存配置本身不发起连接测试；用户只能对已保存且无未提交修改的供应商显式验证。供应商只有一个模型时直接开始；多个模型时先显示模型数量、调用成本提示和默认“取消”的确认，再允许开始批量验证。
+- 一次供应商验证按保存顺序串行验证其全部模型，每个模型只发送一次极小真实推理请求；不重试、不回退、不做模型发现或流式输出。单个远程失败不阻止后续模型；用户取消、配置变化或供应商删除会停止批次，且不提交半批次验证结果。完整批次结束后只原子持久化一次结果。
+- 连接测试覆盖 `OpenAICompatible`、`AnthropicMessages`、`GeminiNative`、`AzureOpenAI` 和 `OllamaNative` 五类协议，按协议构造端点、鉴权、请求体及成功响应校验。连接成功但工作台尚未支持消费该协议时显示“连接可用 · 工作台暂不支持”；当前只有 `OpenAICompatible` 可供工作台使用。
+- 设置中的默认供应商、默认模型和模型默认思考行为仍是新工作台的初始化权威；工作台选择器只列出已启用的 `OpenAICompatible` 模型，`Effort` 模型可选“默认、低、中、高、极高”，其他能力只允许“默认”。“默认”保留所选模型已保存的默认思考开关与强度。
+- 每个工作台首次加载时读取一次供应商快照，随后在该 View 的进程生命周期内保留自己的临时选择；返回项目中心再进入同一缓存工作台不会重置。工作台选择不调用供应商保存接口，也不写入项目 DTO、`project.json`、Agent turn 或任何存储 schema。
+- 剧本、分镜、参考设定生成和三类 Agent 单卡修订均在操作开始时捕获不可变的 `ProviderId + ModelId + WorkbenchReasoningMode` 快照；非空快照按 ordinal 模型 ID 精确解析且不回退全局默认，连接验证状态不作为实际发送门禁。未选择执行模型时模型请求入口保持禁用。
+- 底部 `Home.Status.Model` 在工作台内实时显示当前实际供应商、模型 ID、思考强度和该模型自己的验证语义，返回项目中心恢复设置默认状态。工作台模型选择器同步显示每个已配置模型的独立验证结果，不再用默认模型结果替代其他模型。
+- 供应商聚合状态为：全部模型成功显示绿色，部分成功显示琥珀色；未验证、全部失败、批次不完整或存在未保存修改时显示中性灰色。模型明细分别显示成功、失败或尚未验证；原 `276 + 16 + *` 两列供应商/编辑器布局及默认模型、默认思考控件不变。
+- schema v3 持久化聚合及逐模型的时间、延迟、稳定结果码、工作台支持状态和配置指纹；关键连接参数或模型集合变化后旧结果立即失效。v2 迁移只允许当时的默认模型继承仍有效的旧结果，其余模型保持未验证；v1 全部从未验证开始。公开状态和日志不回显 API Key、请求正文或原始响应。
+
+### 3.8 项目 Agent 会话与提案
+
+- 每个真实项目在 schema v4 中持久化独立的 Agent turn 历史；临时工作台在创建真实项目前不发送 Agent 请求。历史在应用重启后恢复，并保留目标类型、稳定目标键和当时的显示名称快照。
+- 同一项目同一时间最多存在一个 `Requesting` 或 `ProposalReady` turn。有效请求按 `ProjectId + RequestId` 幂等；活动请求的命令指纹包含目标、标签快照、指令和预期修订号。
+- 结构化候选 DTO、模型原始响应、API Key 和供应商密钥不写入项目文件。候选只保存在应用进程内，30 分钟后过期；应用重启后仍可查看历史，但未应用候选不可恢复为可应用状态。
+- Prepare 先持久化 `Requesting`，释放项目锁执行模型请求，再按结果持久化 `ProposalReady` 或失败状态。Apply 必须同时核对候选存在、TTL、目标身份和 `WorkspaceRevision`；成功后把目标内容、修订号和 `Applied` turn 一次原子写入。Discard 只写会话状态。
+- 重新编辑剧本只把 Shot 与 ReferenceAsset 历史标记为上游失效；重新编辑分镜只失效 ReferenceAsset 历史。两种回退都会令全部活动提案失效，但保留可读历史。
+- 启动时将残留 `Requesting` 映射为“请求已中断”，将没有内存候选的 `ProposalReady` 映射为“已过期”；读取本身不立即改写项目文件。
+- 已确认的剧本或分镜进入下游阶段后仍可被选择为 Agent 上下文，但属于 `Locked`：右侧输入框和发送按钮禁用，面板主动说明锁定原因、回退影响并提供对应的“重新编辑剧本”或“重新编辑分镜”入口，不再让用户先发送请求后才得到含糊的卡片变化错误。
+- Agent 面板中的重新编辑入口复用原确认框且默认取消。取消不调用工作区服务、不写盘、不改变修订号、阶段、选择或未发送文字；确认重新编辑剧本时保留剧本并清除分镜、参考设定及其本地图片副本，确认重新编辑分镜时保留剧本和全部分镜并清除参考设定及其本地图片副本。仍然存在的选中卡片和未发送文字继续保留，操作不会自动发送 Agent 请求，成功后焦点回到 Agent 输入框。
+- Agent 请求准备时先判断目标是否真实存在：目标不存在返回 `InvalidAgentTarget`；目标存在但因阶段或冻结状态不可修订时返回 `UpstreamFrozen`。`WorkspaceChanged` 仍只表示乐观修订号冲突，三类错误不互相冒充。
+
+### 3.9 界面视觉语言
+
+- 应用自有界面采用统一的语义圆角层级：`Surface = 16`、`Card = 12`、`Inset = 10`、`Control = 8`、`Compact = 6`、`Pill = 999`。主面板、内容卡、嵌套表面、普通控件和紧凑控件各自只使用对应层级，不按页面临时选择数值。
+- 状态胶囊等明确的 pill 形状使用 `AppCornerRadiusPill`；窗口边框、系统菜单、系统选择器及 WinUI 原生控件内部形状继续遵循操作系统样式，不强行覆盖。
+- 固定深色界面保持低对比层级、克制描边和青蓝交互强调；减少无意义的圆角容器嵌套，优先用留白、标题与分隔线表达二级层级。
+- 用户主动触发的页面和面板切换采用轻量的透明度与位移动效：快速 83ms、标准 167ms、强调 250ms，位移按卡片 4 DIP、页面 8 DIP、面板 24 DIP 分级；系统关闭动画时立即落到最终语义状态。
+- 主窗口左侧导航、工作台顶栏和底部状态栏统一使用 `RailBrush` 作为应用框架层；主内容继续使用 `ShellBrush`，不再把 Raised Card 表面扩张为全局导航背景。
+- `Brief` 阶段采用页面级初始创作层级：阶段标签、标题与说明直接位于页面内容区，下方只有一个 `Surface = 16` 的对话 Composer，不再套大尺寸外层 Card。默认 Agent 收起时，整组内容以 `WorkbenchContentHost` 主内容列为基准水平、垂直居中，内部文字保持左对齐；Agent 停靠展开时改以剩余主列居中，短窗口仍通过滚动访问输入和发送按钮。
+- `Brief` 阶段的 Agent 默认收起；用户手动展开后只显示“项目名 Agent”标题、模型服务状态和简短引导，隐藏当前上下文、项目历史、Agent 输入区和提案区。进入 `ScriptDraft` 及后续阶段后恢复现有完整 Agent 功能。
+- Agent 面板的模型服务“尚未验证 / 未配置 / 配置不可用”和锁定目标引导使用统一的深琥珀提醒面、1 DIP 警示描边与明确文字；正常请求和完成状态继续使用中性表面，模型请求失败仍由红色错误 `InfoBar` 表达，不能只靠颜色区分状态。
+
+## 4. 主要实现边界
+
+- `Projects/ProjectContracts.cs`
+  - 定义项目 DTO、普通创建与脚本创建命令、错误语义及 `IProjectService`。
+- `Projects/PersistentProjectService.cs`
+  - 实现项目中心普通创建、按脚本创建、列表、大小写无关重名校验和目录级删除。
+- `Projects/Storage/ProjectStorageModels.cs` / `ProjectJsonStore.cs`
+  - 实现 schema v4、v1/v2/v3 只读兼容、原子 JSON、备份、持久 Agent turn、参考图片元数据与项目内附件存储。
+- `Storage/ApplicationStorageContracts.cs`
+  - 定义统一存储快照、Stage 命令、状态、稳定错误码和 `IApplicationStorageService`。
+- `Storage/ApplicationStorageService.cs`
+  - 管理固定 bootstrap、进程生命周期独占租约、默认/自定义 Store 路由、pending Stage、启动迁移提交、失败权威回读和 custom active 无回退状态。
+- `Storage/ApplicationStorageMigration.cs` / `WindowsStoragePath.cs`
+  - 实现同级 staging、复制与 SHA-256 校验、只读业务解析、owned final 崩溃恢复、精确 staging 清理，以及祖先 reparse 拒绝、最终物理路径、目录身份和排他创建。
+- `Workspaces/ProjectWorkspaceContracts.cs` / `ProjectAgentContracts.cs` / `ProjectWorkspaceValidation.cs`
+  - 定义四阶段状态、`WorkspaceRevision`、Agent 目标/turn/提案与 Prepare/Apply/Discard 接口、附件命令、回退命令和全部业务校验。
+- `Workspaces/InMemoryProjectWorkspaceService.cs` / `.AgentConversation.cs`
+  - 名称保留兼容性，实际以共享 `ProjectJsonStore` 为磁盘权威源；按项目串行化草稿保存、生成、图片导入/移除、阶段回退和会话写入，并在进程内管理有 TTL 的候选提案；Agent 目标准备明确区分真实目标缺失与已存在目标被上游阶段锁定。
+- `Agents/OpenAiCompatibleProjectAgent.cs`
+  - 生成脚本、分镜和去重后的参考图设定；目标修订只返回候选卡片内容，结构化响应必须通过严格解析与业务校验，不能直接落盘目标修改。
+- `Presentation/ProjectWorkbenchViewModel.cs`
+  - 映射临时剧本、真实项目、逐镜头卡片、canonical 参考设定、持久选择、Agent turn/提案、项目化 Agent 面板标题、`WorkspaceRevision`、附件预览、忙碌状态、自动保存和安全错误；统一计算 Agent 目标的 `Unavailable / Eligible / Locked` 状态，并在阶段回退后刷新会话和提案状态。
+- `Views/ProjectWorkbenchView.xaml` / `.xaml.cs`
+  - 呈现固定横向剧本/分镜/唯一参考设定画布、两个水平居中的固定阶段连接器、逐镜头与逐参考设定完整卡片、卡内多对多关联摘要、世界坐标点阵及视口边缘渐隐、三阶段卡片区虚线分组、缩放/平移 HUD、首次仅按横向宽度适配和固定选择描边；同时负责 `Brief` 页面级初始 Composer、以主内容视口为基准的水平/垂直居中、Agent 默认收起与精简内容、安全停靠并排、紧凑页脚和短窗口滚动兜底，以及支持快速反向动效且收起后完全退出布局的项目化 Agent 面板。`ScriptDraft` 及后续阶段还呈现锁定目标的原因、回退影响、琥珀警示面和可键盘访问的对应重新编辑入口。卡片在 `Loaded` 时登记稳定身份并清理同元素旧映射，`Unloaded` 时只按托管引用幂等移除，不再读取已脱树元素的 `DataContext`。
+- `Presentation/AppMotion.cs`
+  - 提供统一的 83/167/250ms 淡入位移、取消与快速反向语义，遵循系统 `AnimationsEnabled`；只接管自己创建的位移变换，并把 WinUI 默认单位矩阵视为无业务变换。
+- `MainWindow.xaml` / `.xaml.cs`
+  - 保留项目中心全部能力；增加固定“工作台”项、临时工作台缓存、临时剧本转为真实项目的回调、项目中心/工作台内容切换动效，以及四段底部状态的呈现和模型设置入口。
+- `Presentation/MainWindowViewModel.cs`
+  - 维护项目集合、搜索、排序、计数、普通创建和删除，并汇总默认供应商/模型/验证状态、真实模型请求活动、项目数量和统一存储状态。
+- `SettingsWindow*`、`Views/SettingsView*`、`Presentation/SettingsViewModel.cs`
+  - 负责带分类导航和切换动效的独立设置窗口、统一存储位置的选择/确认/重启状态、供应商空态与编辑器、显式连接测试及验证结果呈现，以及对 Storage 和 Provider 应用服务的 UI 编排；不直接读写 bootstrap、项目 JSON 或供应商密文。
+- `Providers/**`
+  - 负责供应商配置、CurrentUser DPAPI 主备存储、只读迁移校验、五类协议的一次性连接探测，以及当前 OpenAI-compatible 工作台运行时。
+- `App.xaml.cs`
+  - 启动时先初始化统一存储并持有应用实例租约；只有租约有效且存储路由确定后才创建项目服务、供应商服务、模型客户端和工作区服务。窗口关闭时释放模型客户端与存储租约。
+
+业务层不依赖 WinUI；View 和 ViewModel 不直接访问 JSON 文件或供应商存储实现。当前没有 Web 服务、数据库或平行源码树。
+
+## 5. 当前验证状态
+
+### 已验证
+
+- 已通过 `vs_mcp_calvin` 核对正确解决方案为 `AIPromptManager.slnx`、启动项目为 `AIPromptManager.csproj`；完成 Brief 初始 Composer、分阶段 Agent 呈现及主内容视口居中修订后，VS 构建状态为 Done、失败项目数为 0，Error List 为 0 错误、0 警告。另显式执行 Debug x64 构建，结果为 0 错误、0 警告，并确认 x64 XBF 与 DLL 已刷新。
+- 所有打开文档均已保存，调试状态为 Design；本轮 QA 只启动并精确清理正确的 Debug x64 AppX 进程，最终 `AIPromptManager` 进程数为 0。`Nikki` 与 `Nikki2` 的主文件及备份在 QA 前后哈希、长度和时间戳均未变化。
+- 项目中心仍保留 `Home.Projects.Create`，固定“工作台”入口为独立的 `Home.Workbench.Open`；无当前项目时工作台只显示手工剧本卡，确认后按标题创建真实项目并拆分分镜。
+- 用户现有 schema v3 项目 `Nikki` 在运行时加载为 8 张独立镜头卡、6 张唯一 canonical 参考设定卡和 42 条持久多对多数据关系；旧 Lane 同步引用卡运行时数量为 0。镜头 01 关联 5 张参考设定，参考设定 01 被镜头 01–08 共享，每份参考设定只呈现一次。
+- 两个固定阶段连接器不生成卡片级动态连线，旧 Relationship/Connection 类 AutomationId 和 `Workbench.Relationships.Status` 数量均为 0；每个连接器容器铺满对应 152 DIP 空隙，内部箭头由布局精确水平居中。
+- 1770×1140@144 DPI、100% 缩放、水平偏移 0 的 packaged x64 进程已通过 UI Automation 与 PrintWindow 检查：40px SemiBold 青蓝箭头及 12px 青蓝标签清晰可见，第一阶段箭头在剧本和分镜之间左右留白对称。
+- 折叠态 `Workbench.Agent.Toggle` 的动作为“展开 Agent 面板”，实际显示向左图标；展开态标题与面板 UIA 名称显示 `Nikki Agent`，按钮动作变为“折叠 Agent 面板”且实际显示向右图标；再次切换状态正常。
+- 1050×900@144 DPI 覆盖式布局已检查：箭头仍在阶段空隙中心且未变暗，折叠态向左、展开态向右，`Nikki Agent` 标题和面板内容完整位于窗口内。
+- 临时工作台标题静态契约为 `工作台 Agent`；`PromoteScratch` 在真实项目创建成功后通知 `AgentPanelTitle`，标题立即切换为“项目名 Agent”。
+- 卡片字段和稳定 AutomationId 仍存在；完成态上游卡片按回退契约只读，当前参考设定字段可直接编辑。旧卡片内 Revision/Agent 输入控件数量为 0，唯一 Agent 编辑框位于固定右侧面板。
+- Agent 修订静态契约和构建已核对：`PrepareRevisionAsync` 只生成候选，`ApplyRevisionAsync` 通过目标与 `ExpectedWorkspaceRevision` 校验后才写工作台，`DiscardRevisionAsync` 不改工作台；公开旧直接 `Revise*` 路径已移除。
+- schema v4 已包含 `WorkspaceRevision`、持久 Agent turn 和预期修订号；候选正文、原始模型响应、Base URL 与 API Key 不写入项目文件。v1/v2/v3 只读兼容映射和首次后续保存升级到 v4 的代码路径已静态核对并通过编译。
+- 参考图片异步预览与添加/移除入口保留；用户已手动确认系统选择器和实际添加路径正常。“移除参考图”“重新编辑剧本”“重新编辑分镜”三个确认框的取消路径均保留原卡片。
+- 阶段箭头与 Agent 标题方向修订截图位于 `obj/qa-artifacts/agent-arrow-title-toggle-20260730/`，覆盖宽窗折叠/展开与 1050 窄窗折叠/展开四个状态。
+- 本轮 1A 布局通过 UI Automation 验证：`Workbench.Agent.Toggle` 始终且仅有 1 个；宽窗收起后 Agent 面板从 UIA 树消失，画布 `ScrollPattern.HorizontalViewSize` 由展开态 57.35% 增至收起态 81.93%，证明停靠列被回收；窄窗收起/展开均为 50.36%，展开面板宽约 539px（144 DPI 下约 360 DIP）且只覆盖、不重排画布。
+- 同步后的 packaged x64 最终冒烟通过：打开 `Nikki` 后依次得到“展开 Agent 面板 → 折叠 Agent 面板 → 展开 Agent 面板 → 折叠 Agent 面板”，展开状态的 UIA 面板名为 `Nikki Agent 面板，尚未验证，尚未选择卡片`。
+- 本轮 1A 视觉语言已迁移为 `Surface/Card/Inset/Control/Compact/Pill = 16/12/10/8/6/999` 六档语义资源；项目中心、设置窗口、供应商编辑器、工作台卡片、HUD、Agent 面板、NavigationViewItem、ListViewItem、InfoBar、Expander 和对话框均使用对应层级，旧 `Large/Medium/Small` 资源已无源码引用。
+- 本轮 2A 首次视口已实机验证：1180×760 DIP 窗口打开 `Nikki` 后缩放为 57%，剧本、分镜和参考设定三阶段同时进入横向视口；计算只读取内容宽度，不受纵向长列影响。恢复按钮最终回到 100% 并把横向、纵向偏移归零。
+- 设置独立窗口已通过 UI Automation 与 PrintWindow 检查：六个分类、供应商列表、空态、添加供应商预设步骤和完整 DeepSeek 表单均可达；五个静态分类页使用“viewport 拉伸外层 + 960 DIP 上限内层”保持对称留白。1280×800 DIP 和 700×650 DIP 下均未见文字裁切、右侧圆角丢失或布局越界；30ms 快速切换“通用 → 隐私与安全”后只保留最终页面。
+- 工作台 Agent 面板在 1180×760 DIP 停靠/覆盖边界及 900×760 DIP 窄窗覆盖态均已检查；30ms 快速“收起 → 展开”最终保留 `Nikki Agent` 可见面板，随后正常收起并从 UIA 树消失，按钮动作名与最终状态一致。
+- 项目中心、设置页和工作台的新截图证据位于 `obj/qa-artifacts/apple-motion-20260731/`；旧圆角与输入控件证据仍位于 `obj/qa-artifacts/sidebar-radius-20260730/`、`sidebar-radius-inputs-20260730/` 和 `sidebar-radius-final-20260730/`。
+- 本轮桌面 QA 前后用户项目 `Nikki` 与 `Nikki2` 的 `project.json` SHA-256 均保持不变：`4F12E14D273C21062840B55EFB98EA9F9B60DE0A5A29630A0C5F21368B229A96` 与 `2C8FC40B1C2A9E32A0FD6D8F1943E8E86AD1B89EE8D787C2D56D16A20375C2E5`。
+- QA 对用户提供的 2421×1302 截图完成像素量化：默认 Agent 收起时，Composer 相对主内容区水平向右偏 72px、垂直向上偏 172px，整组内容水平向右偏 72px、垂直向上偏 238px；确认这是实际几何缺陷，不是文字对齐或隐藏 Agent 占位造成的视觉错觉。
+- 居中修订在初始 ScrollViewer 内增加铺满视口的无视觉 Grid，明确 Stretch 内容对齐，将 `InitialComposerContent` 改为垂直居中，并把宽屏、常规和紧凑状态的上下 Margin 改为对称值；绑定、AutomationId、快捷键、文字左对齐和业务入口保持不变。Debug x64 构建为 0 错误、0 警告，x64 XBF/DLL 已刷新。
+- 修复后的独立桌面 QA 已确认正确解决方案、启动项目、x64 运行产物、构建、数据保护与进程清理；受限桌面会话无法取得应用窗口句柄，因此 UI Automation 与 PrintWindow 未能执行，不得声明修复后的几何居中、Agent 展开态或短窗口滚动已通过运行态验收。基线截图证据位于 `obj/qa-artifacts/brief-center-geometry/`。
+- 锁定 Agent 目标修订已通过静态契约核对和两次构建：VS 解决方案构建状态为 Done、失败项目数为 0，Error List 为 0 错误、0 警告；显式 Debug x64 构建同样为 0 错误、0 警告。静态检查确认锁定剧本/分镜仍可保留为上下文但不能发送，两个 CTA 使用稳定 AutomationId 并复用默认取消的现有确认框；确认路径调用原阶段回退服务、刷新会话且不自动发送，真实目标缺失与阶段锁定分别映射为 `InvalidAgentTarget` 和 `UpstreamFrozen`。
+- 本轮分别尝试隔离 self-contained x64 和已确认属于当前项目的 packaged x64 运行产物；两次进程均能启动但持续 `MainWindowHandle = 0`，UI Automation 顶层窗口数为 0，因而没有生成可接受的 PrintWindow 截图。两个测试进程均已按精确 PID 和可执行路径清理，最终 `AIPromptManager` 进程数为 0；该结果只证明本轮桌面会话未取得窗口，不代表锁定引导的运行态 UI 已通过或失败。
+- x64 免安装发布配置已显式启用 `WindowsPackageType=None`、`WindowsAppSDKSelfContained=true`、`.NET self-contained` 并关闭 trimming。旧 `bin\win-x64\publish` 因缺少 `Microsoft.UI.Xaml.dll`，启动时在 `DeploymentManagerCS.AutoInitialize.AccessWindowsAppSDK()` 抛出 `REGDB_E_CLASSNOTREG (0x80040154)`；新 `bin\Release\net8.0-windows10.0.19041.0\win-x64\publish` 含 509 个文件、完整 WinUI/Windows App Runtime（约 262.66 MiB），精确发布 EXE 已取得标题“AI 提示词管理器”的真实 HWND 且进程可响应，随后按测试 PID 清理，近 5 分钟无新增 AIPromptManager Application Error/.NET Runtime 事件。
+- 世界坐标点阵、卡片区虚线分组和 Agent 琥珀提示块已通过独立静态契约审查：点阵仅使用四个非交互 `Path` 几何层和 40ms 合并刷新，点距与相位分别由缩放和滚动偏移计算，边缘渐隐只依赖视口；三个虚线框不参与命中测试且不包含阶段标题、操作或连接器；服务提醒只映射 `ReadyUnverified / NotConfigured / ConfigurationUnavailable`，锁定提示保留现有 UIA ID 与 CTA。
+- 同一快照经 `vs_mcp_calvin` 解决方案构建和显式 Debug x64 构建均通过：`Done`、`FailedProjects=0`、Error List 0 错误/0 警告，显式 x64 结果同样为 0 错误/0 警告。独立 QA 启动当前 Debug x64 AppX PID 43672 后约 51 秒仍无 HWND/UIA 顶层窗口，因此未生成或复用截图；进程已按精确 PID 清理，Nikki/Nikki2 主文件及备份哈希、长度和时间戳保持不变。
+- “重新编辑分镜”批量重建卡片时的间歇 `COMException` 已修复：`WorkflowNode_Unloaded` 不再读取已脱树元素的 `DataContext`，改为按 `FrameworkElement` 托管引用在镜头/参考设定字典中幂等反查清理；两个 `Loaded` 注册器会先移除同元素旧键再登记稳定 `Sequence/Id`。独立 QA 对正常卸载、重复卸载、旧卡迟到卸载和同元素换键四种状态的静态演算均通过；VS 解决方案/项目构建与显式 Debug x64 构建均为 0 错误、0 警告。
+
+- 统一应用存储的冻结候选已通过显式 Debug x64 构建，结果为 0 错误、0 警告；冻结 DLL SHA-256 为 `0106BCE2B6347148584E667C364F415CD82C4566C57448C60C69DF96B6CE820A`。
+- 统一应用存储已完成只读静态安全审查，未发现 P0/P1 契约偏差。生产初始化在默认路径解析前取得进程生命周期租约；Stage 在写入探测前后验证 source、active、target 的目录身份、最终物理路径、重叠关系和目标占用；custom active 不可用时不回退；迁移 manifest 绑定词法/物理 target 与 128-bit/fallback 文件身份；staging 排他创建且自动删除入口只接受精确 staging。
+- 全新隔离数据的核心运行矩阵为 8/8 通过：Stage 只记录 pending；下次启动完成项目主备、参考附件、供应商主备共 5 个文件的长度与 SHA-256 一致迁移；CurrentUser DPAPI 密文仍可解密；旧源保持不变；失败保留 pending 并可在下次启动重试；matching manifest 可恢复 rename 后 bootstrap 未提交的崩溃窗口；第二实例为 `Unavailable` 且不会探测项目目录。
+- 附加安全矩阵的有效场景为 6/6 通过：`SUBST` 物理重叠被拒绝，dangling target/staging 不被覆盖或误删，owned staging 清理不触碰 foreign final，移除冲突后可重试成功。测试只使用 `C:\tmp` 下的全新 Guid 数据和假 API Key，未访问 LocalAppData、Nikki 或 Nikki2；约 256 MiB 的专用临时根已在精确路径校验后清理。
+- 五类供应商连接探测与验证状态持久化已完成集成：每次模型验证最多一次 HTTP 请求且无重试；响应上限为 64 KiB；只允许 HTTPS 或 loopback HTTP；验证前后均核对配置指纹，测试期间配置变化时不写入过期结果。Anthropic、Gemini、Azure、Ollama 与 OpenAI-compatible 的端点和成功包络均有独立解析，内容阻断、鉴权、权限、限流、超时、网络、端点/模型不存在和服务不可用等结果使用稳定错误语义。本地假 HTTP 批量矩阵 5/5 通过：三模型全成功、部分失败均按保存顺序发出 3 次请求并仅提交一次聚合结果；用户取消和配置变化分别在 2 次、1 次请求后保持零提交；v2 默认模型迁移保持其他模型未验证。该矩阵未访问真实外部模型，也未改写用户供应商配置。
+- 设置窗口运行态已通过 VS 调试上下文核对：已保存的 `DeepSeek / deepseek-v4-flash` 显示“配置 · 已保存”“连接 · 尚未验证”，验证卡片可见、测试按钮可用，模型、延迟、验证时间和说明字段均按未验证状态显示；`Settings.Provider.ConfigurationStatus`、`Settings.Provider.Verification.Status`、`Settings.Provider.Verification.Card` 与 `Settings.Provider.Verification.Test` 四个稳定 AutomationId 均存在。本轮未点击测试按钮，未发送真实外部模型请求，也未修改用户供应商配置。
+- 主窗口底部状态栏运行态已通过 VS 调试上下文核对：默认模型显示 `DeepSeek / deepseek-v4-flash · 尚未验证`，请求状态为“模型请求空闲”，项目数为“2 个项目”，存储状态为“项目与供应商配置保存到自定义位置”；四段分别保留 `Home.Status.Model`、`Home.Status.Runtime`、`Home.Status.Projects`、`Home.Status.Storage`。模拟请求状态映射覆盖单请求、多请求、最近失败和空闲；500 DIP 响应式状态下四个语义父元素仍存在，次要文本按契约折叠。
+- 最终 Debug x64 clean rebuild 已通过：VS 输出为 `1 成功，0 失败，0 最新，0 已跳过`，`build_status` 为 Done 且 FailedProjects=0，生成 `bin\x64\Debug\net8.0-windows10.0.19041.0\win-x64\AIPromptManager.dll`。当前 VS Error List 仍显示一组与实际已保存源码和成功编译冲突的旧设计时诊断，判定为未刷新的诊断缓存，不作为编译结果。
+- 关闭期 `Microsoft.UI.Xaml.dll` 的 `0xc000027b` / JIT 竞态已进一步收敛为“视觉树卸载或 VS 终止调试后，动画取消注册、迟到 Loaded/Unloaded/SizeChanged/ViewChanged、对话框或计时器继续触碰 XAML”。`AppMotion.AbandonForTeardown` 只从活动表移除并完成托管任务，不调用 `Storyboard.Stop` 或读写依赖属性；主窗口、设置窗口、设置页和工作台均先建立 teardown gate、放弃活动动画并解绑托管事件，再取消生命周期操作，Owner close 不再提前清空视觉树。该次冻结快照的 Debug x64 构建为 `Done`、`FailedProjects=0`，Build 输出 `1 成功、0 失败`；当时仍存在的 `SettingsView._isLeaveDialogOpen` 未使用警告已在后续关闭链收口中删除。UI Automation 当前冻结快照通过“设置有未保存修改后 VS debugger_stop”8/8（最后 3 次从停止前开始每 50 ms 采样）、“设置刚显示即正常关闭主窗口”5/5、“直接正常关闭主窗口”3/3，以及“独立开关设置 5 次、每轮主窗口仍可用后退出”5/5；受监测的停止调试与普通关闭全过程均未观察到 `vsjitdebugger`，20:15 之后无新增 AIPromptManager Application Error、.NET Runtime 或 WER 事件。测试未保存配置、未点击连接测试且未触发真实模型请求。该结论只对应当时冻结快照；用户随后在同日 22:06、22:07 和 22:09 再次复现相同异常，不能继续把该矩阵视为当前关闭链路已通过。
+
+- 工作台会话模型覆盖的集成快照已通过解决方案构建：`build_status=Done`、`FailedProjects=0`，VS Error List 为 0 错误、0 警告。静态核对确认两个工作台构造入口均注入供应商服务，真实项目与临时工作台均订阅/退订选择事件，六个现用模型调用入口携带请求快照；设置页只改变连接圆点状态，没有改变原两列布局或默认设置控件。
+- 设置连接状态圆点的 dirty 同步缺陷已修复：供应商列表项改为可观察状态，只有已保存且验证成功的配置显示成功绿色；当前编辑产生未保存更改时，列表与编辑区均回到中性灰色，列表文案更新为“有未保存更改 · 保存后需重新测试”，取消或重新加载后恢复保存态。原 `276 + 16 + *` 两列布局、默认模型和默认思考控件未改变。修复后主 Agent 解决方案构建为 `Done`、`FailedProjects=0`、Error List 0 错误/0 警告，x64 Debug DLL SHA-256 为 `F9B1742FBFB44E33AC32CE90EBD74775ABB80693BD298E7BAAA2C637D190689A`；独立 QA 静态复审未发现新的 P0–P3 缺陷，质量门禁因缺少当前冻结快照的运行态 UIA/截图证据保持 `CONDITIONAL`。
+
+- 设置窗口打开时的间歇性 `NullReferenceException` 已修复：供应商列表 DataTemplate 不再把可观察状态直接绑定到 `StateTrigger.IsActive`，改为灰色底点与绿色覆盖点叠放，并通过 `ConnectionAvailableOpacity` 保留“已保存且验证成功且无未保存草稿时为绿色”的实时语义。修复后的 Debug x64 解决方案构建为 `Done`、`FailedProjects=0`，Error List 为 0 错误/0 警告；在正确 VS 调试进程中，设置窗口构造、激活、`LoadAsync` 与主状态刷新均未再触发异常，Win32 确认窗口可见，UI Automation 确认 `Settings.Window.Root`、模型服务页与供应商列表可达，`PrintWindow` 生成 1680×1140 截图并实际检查为深色两列设置页、连接成功圆点为绿色。验证未点击连接测试、未保存或改写供应商配置。
+- 项目中心关闭时的“草稿尚未保存”误判已修复：关闭守卫仍会刷新所有缓存工作台以保护真实草稿，但普通 `Unloaded` 只表示 View 离开视觉树，不再否定已经成功的自动保存结果；已卸载工作台也不会在失败回滚或生命周期解锁时触碰 XAML。真实校验、存储或写盘失败仍保持关闭拦截，并优先显示具体保存错误；无具体错误时兜底文案会指出项目名和“自动保存”语义。修复后的 Debug x64 解决方案构建为 `Done`、`FailedProjects=0`，Error List 为 0 错误、0 警告。
+- 用户在设置窗口保持打开时关闭应用，于同日 22:06:33、22:07:28 和 22:09:23 触发新的 Application Error 1000：故障模块均为 `Microsoft.UI.Xaml.dll 3.2.3.0`，异常码 `0xc000027b`，偏移 `0x00000000003a9c5d`。关闭链路现已从交叉布尔补丁收敛为 `Open → IntentPending → TeardownCommitted → NativeCloseCommitted → NativeTeardownComplete` 单一状态机；`TeardownCommitted` 在任何托管清理开始前建立，设置页、设置窗口和主窗口会逐项执行并汇总清理结果，只有全部关键清理成功才允许原生关闭，失败时保持关闭门禁且不再恢复或绕过协调器；设置页会在取消 lifetime token 前先从 `AppMotion` 活动表放弃 Onboarding/Editor 过渡，避免 cancellation 回调在销毁期调用 `Storyboard.Stop` 或改写视觉属性；无超时的缓存任务必须同时观察 `Window.Closed`、`AppWindow.Destroying` 和 HWND 失效，3 秒仅限制单次 owner 关闭请求，超时不会清空设置窗口引用或自动续关主窗口。MainWindow 只在缓存任务真实完成后释放同一设置窗口引用，关闭期间也不会重新激活、导航或创建设置窗口。设置页在关闭意图建立时同步禁用承载表单的 `PageScrollViewer`，阻止指针、键盘和 TwoWay 草稿输入；已排队的导航、选择、保存、删除、验证和存储操作受统一 gate、第二次未保存确认以及最终无 await 复检保护，用户取消关闭时恢复编辑。同步删除只写不读的 `_isLeaveDialogOpen` 及旧的零调用关闭补丁。当前 VS Debug x64 生成输出为 1 成功、0 失败，Error List 为 0 错误、0 警告。当前桌面会话仍只能取得 `MainWindowHandle=0` 且 UIA 无顶层元素；停止本轮正确调试进程后近 20 分钟 Application 日志无新增 AIPromptManager/.NET/WER 事件，但这不等同于“设置保持打开 → 正常关闭主窗口”的可见桌面回归通过。
+
+### 尚未验证
+
+- 当前工作台会话模型/思考选择与连接状态圆点仍待可见桌面的限定运行复验：需覆盖保存态绿色、dirty 后列表/编辑器同时灰、取消后恢复，以及工作台切换 provider/model/reasoning 后 `Home.Status.Model` 即时更新、返回项目中心恢复设置默认、重新进入缓存 View 保留当前会话、进程重启恢复设置默认。复验不得保存供应商配置、点击连接测试或发送任何模型请求，并应保留 UI Automation 与 PrintWindow 证据。
+- 自定义存储仍待补测 selected parent 自身为 junction 及 junction 位于祖先路径两种场景；本轮夹具的 `mklink /J` 参数引号错误，junction 实际未创建，因此没有把夹具失败归为产品缺陷。
+- 仍未覆盖 UNC/SMB、FAT/exFAT、云盘 reparse、ACL 拒绝和 Stage 后重启前重新映射 `SUBST`；任何无法取得稳定目录身份的路径应保持 fail closed。
+- 设置页仍待 UI Automation 与窗口截图验证父目录选择、实际 `<Parent>\AIPromptManager` 预览、pending/restart/failed/unavailable 文案，以及小窗口下的完整可达性。
+- 五类供应商尚未使用真实外部服务执行成功、失败与限流矩阵；本轮为避免消耗或暴露用户模型配置，没有触发任何连接测试请求。设置验证卡与底部状态栏已通过真实 WinUI 实例的调试上下文检查，但 VS 启动窗口与当前 shell/UI Automation 会话之间存在桌面可见性边界，因此没有取得本轮可接受的 PrintWindow 截图，不能据此声明最终像素级视觉验收完成。
+- 先前关闭生命周期矩阵曾覆盖空闲主窗口、设置刚显示时关闭主窗口、设置有未保存修改时强制停止调试及反复开关设置，但用户后续复现证明该矩阵不足以排除间歇竞态。当前三条件 native teardown barrier 仍需在可见桌面重复执行“保持设置窗口打开 → 关闭主窗口”，并监测 JIT、Application Error 1000 与残留进程；本轮 VS 启动窗口未暴露给当前 UI Automation 会话，因此该正常关闭行为明确标记为未验证。若修复后仍复现，应在弹窗关闭前保留时间点并采集 native/full dump。Agent 面板动画、真实长时模型请求和草稿保存失败必须保持窗口开启三种关闭门禁也仍未覆盖。
+
+- 卡片卸载修复仍待隔离项目数据的运行态回归：在 `ReferenceAssetsReady` 专用测试项目中分别从阶段按钮和 Agent 面板连续执行重新编辑分镜，覆盖快速确认/取消、面板展开/收起和视图切换；需确认进程不再中断、镜头保留并恢复可编辑、参考设定与附件按契约清除、选择保留且没有自动模型请求。不得用 Nikki/Nikki2 承担该破坏性测试。
+- 新画布视觉仍待可见桌面运行态复验：分别在 100%、缩小、放大及横纵偏移下检查点阵点距、世界相位和四边渐隐；检查三阶段虚线框只包卡片/0 项空态且不淡化卡片、标题、按钮、箭头和 HUD；检查“尚未验证”服务块与锁定剧本/分镜提示块的琥珀对比、10/16 DIP 圆角、CTA UIA 可达性及实际刷新性能，并保留新 PrintWindow 截图。
+- Brief 居中修订后的桌面矩阵仍待复验：默认 Agent 收起时整组与 Composer 相对 `WorkbenchContentHost` 的水平/垂直中心误差、Agent 停靠展开后相对剩余主列居中且不重叠、800×650 短窗口滚动及输入/发送按钮可达，以及 `Workbench.Initial/Input/Send` 与 `Workbench.Agent.ServiceState` 的运行时 UI Automation 可定位性；需同时保留最终窗口截图。
+- 锁定 Agent 目标仍待可见桌面运行态复验：在 `ReferenceAssetsReady` 分别选择剧本和分镜，验证锁定说明、禁用输入/发送、`Workbench.Agent.Context.ReopenScript` / `ReopenShots` 可达；验证默认取消不改变文件、阶段、修订号、选择和未发送文字；验证确认后的精确级联清理、选择与文字保留、输入聚焦且无自动模型请求，并保留 UIA 结果和 PrintWindow 截图。
+- 真实供应商成功返回后的 Agent 提案、应用/放弃以及“剧本 → 分镜 → 参考设定”完整端到端内容质量；当前未主动消耗用户模型请求。
+- Agent turn 的跨进程重启恢复、30 分钟提案 TTL 实际等待、并发 waiter 取消、写盘失败保留候选、旧 v4 缺字段样本和真实 v1/v2/v3→v4 首次写回及 `.bak`。
+- 真实长时模型请求期间返回、删除、关闭和项目切换的动态门禁；相关状态机和 UI 绑定已通过代码审查与编译。
+- 本轮桌面前景权限下无法动态注入 `Esc`（`SendInput=0`、UIA 焦点为空）；`RootGrid_KeyDown` 的 `Escape → ClearAgentTarget()` 路径已静态核对，但实际键盘手势仍待桌面专项测试。
+- 精确 1770×1140@96 DPI 仍未稳定复现：测试控制端发生坐标虚拟化，实际窗口为 2655×1710；仅完成宽窗固定 Agent、两个阶段箭头和深色主题的定性检查，未把精确尺寸声明为已覆盖。
+- 参考图片伪扩展名、15 MiB 超限、9 张超限、磁盘耗尽、ACL 拒绝、文件占用和孤立文件清理的完整运行时故障注入，以及导入后跨进程重启恢复。
+- 中键拖动、`Space`+左键拖动、`Ctrl+0`/`Ctrl+1` 实际按键手势、20%/200% 极限缩放、高对比度、完整键盘焦点顺序、屏幕阅读器、系统关闭动画的实机分支和逐帧动效审美验收。
+- 项目卡真实鼠标双击手势；显式“打开”入口和双击事件绑定已验证。
+- Unpackaged 存储回退、x86/ARM64、Release trimming、最低支持 Windows 和干净机器安装。
+
+### 已知问题与低风险
+
+- 用户显式点击“适应全部”时仍会同时按宽度和高度缩放；纵向很长的镜头与参考设定列可能降到约 20%–27%。首次进入已改为只按横向宽度适配，不再自动触发该不可读比例；未来若要调整“适应全部”的产品语义需另行确认。
+- `ProjectJsonStore` 当前不会回收已删除项目对应的 `_projectGates` 条目；大量不同 Guid 的创建/删除只会在当前进程生命周期内增长。
+- 图片删除和上游回退后的物理文件清理是 best-effort；JSON 状态先保持正确，极端 I/O 失败可能留下不再被引用的孤立文件。
+- UI Automation 和窗口截图验证主要功能与布局，但不能完全替代人工审美与可访问性专项验收。
+- 自定义存储采用保守的 fail-closed 路径策略：任一已存在祖先是 reparse point 或目录身份不可稳定取得时都会拒绝使用。部分云盘、mount point、网络路径或特殊文件系统可能因此不可选，支持范围以运行测试结果为准。
+
+## 6. 后续产品与架构决策
+
+- 是否为脚本、镜头和参考设定增加版本分支、撤销、差异比较与发布快照。
+- 项目重命名、归档、日期筛选、项目导入导出和跨设备同步。
+- 跨项目素材库、参考图片复用、标签、模板和提示词搜索。
+- 在当前 OpenAI-compatible 非流式工作台客户端之上增加流式响应、取消 UI、模型自动发现、非 OpenAI 协议的工作台消费、限流可观测性和更完整的能力探测；连接验证已覆盖五类协议，但不等同于工作台已支持这些协议。
+- 参考设定当前按 `SourceShotSequences` 与镜头形成多对多关系，并在画布中只呈现一张 canonical 卡；未来是否允许用户手动修改关系、卡片排序或图布局位置。
+- 供应商配置导入导出、云同步、跨设备密钥迁移和团队协作。
+- 是否从固定深色扩展为跟随系统或手动主题切换。
+- 为 keyed lock 增加引用计数和并发删除测试。
+- 自动化测试结构和发布质量门禁。
+
+## 7. 开发协作
+
+- 长期协作约束位于根目录 `AGENTS.md`。
+- 多 Agent 配置位于 `.codex/`。
+- 新功能与跨层变更必须先形成并批准 C# 契约。
+- `*.csproj`、`*.slnx`、`App.xaml*`、清单、发布设置、组合根和已批准契约属于共享集成区，由主 Agent 串行处理或明确授予独占权限。
+- 重要产品、架构、接口或验证状态变化后更新本文档；产品文档不记录本机 MCP 端口、服务器版本或工具清单。
+
