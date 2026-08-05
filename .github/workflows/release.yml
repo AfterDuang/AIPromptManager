@@ -1,0 +1,101 @@
+name: Build and Release
+
+on:
+  workflow_dispatch:
+
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-x64:
+    name: Build Windows x64
+    runs-on: windows-2022
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v6
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Restore
+        run: dotnet restore .\AIPromptManager.csproj -r win-x64
+
+      - name: Publish portable x64
+        run: >
+          dotnet publish .\AIPromptManager.csproj
+          -c Release
+          -r win-x64
+          --self-contained true
+          -p:Platform=x64
+          -p:WindowsPackageType=None
+          -p:WindowsAppSDKSelfContained=true
+          -p:PublishSingleFile=false
+          -p:PublishTrimmed=false
+          -o .\bin\AIPromptManager-win-x64\publish
+
+      - name: Validate and package
+        shell: pwsh
+        run: |
+          $publish = Join-Path $env:GITHUB_WORKSPACE "bin\AIPromptManager-win-x64\publish"
+
+          $requiredFiles = @(
+            "AIPromptManager.exe",
+            "AIPromptManager.dll",
+            "AIPromptManager.pri",
+            "Microsoft.UI.Xaml.dll",
+            "Microsoft.WindowsAppRuntime.dll"
+          )
+
+          foreach ($file in $requiredFiles) {
+            $filePath = Join-Path $publish $file
+
+            if (-not (Test-Path $filePath)) {
+              throw "Missing required publish file: $file"
+            }
+          }
+
+          New-Item `
+            -ItemType Directory `
+            -Force `
+            -Path ".\artifacts" | Out-Null
+
+          $zip = ".\artifacts\AIPromptManager-win-x64-portable.zip"
+
+          Compress-Archive `
+            -Path "$publish\*" `
+            -DestinationPath $zip `
+            -Force
+
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+
+          "$hash  AIPromptManager-win-x64-portable.zip" |
+            Set-Content "$zip.sha256"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AIPromptManager-win-x64-portable
+          path: |
+            artifacts/AIPromptManager-win-x64-portable.zip
+            artifacts/AIPromptManager-win-x64-portable.zip.sha256
+          if-no-files-found: error
+
+      - name: Create GitHub Release
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" `
+            ".\artifacts\AIPromptManager-win-x64-portable.zip" `
+            ".\artifacts\AIPromptManager-win-x64-portable.zip.sha256" `
+            --verify-tag `
+            --generate-notes `
+            --title "${{ github.ref_name }}"
