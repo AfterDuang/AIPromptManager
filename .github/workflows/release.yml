@@ -82,9 +82,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: AIPromptManager-win-x64-portable
-          path: |
-            artifacts/AIPromptManager-win-x64-portable.zip
-            artifacts/AIPromptManager-win-x64-portable.zip.sha256
+          path: bin/AIPromptManager-win-x64/publish/
           if-no-files-found: error
 
       - name: Create GitHub Release
