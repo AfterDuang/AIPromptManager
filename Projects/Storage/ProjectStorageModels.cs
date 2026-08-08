@@ -50,7 +50,7 @@ internal sealed class StoredWorkspaceDocument
     public bool IsScriptFrozen { get; set; }
 
     [JsonRequired]
-    public bool AreShotsFrozen { get; set; }
+    public bool AreReferenceAssetsFrozen { get; set; }
 
     [JsonRequired]
     public long WorkspaceRevision { get; set; }
@@ -188,6 +188,74 @@ internal sealed class StoredProjectAgentTargetDocument
     public string LabelSnapshot { get; set; } = string.Empty;
 }
 
+internal enum LegacyProjectWorkspaceStageV4
+{
+    Brief = 0,
+    ScriptDraft = 1,
+    ShotDraft = 2,
+    ReferenceAssetsReady = 3
+}
+
+internal sealed class LegacyProjectDocumentV4
+{
+    [JsonRequired]
+    public int SchemaVersion { get; set; }
+
+    [JsonRequired]
+    public Guid Id { get; set; }
+
+    [JsonRequired]
+    public string Name { get; set; } = string.Empty;
+
+    [JsonRequired]
+    public DateTimeOffset CreatedAtUtc { get; set; }
+
+    [JsonRequired]
+    public DateTimeOffset UpdatedAtUtc { get; set; }
+
+    [JsonRequired]
+    public LegacyStoredWorkspaceDocumentV4 Workspace { get; set; } = new();
+
+    [JsonRequired]
+    public StoredProjectAgentConversationDocument AgentConversation { get; set; } =
+        new();
+}
+
+internal sealed class LegacyStoredWorkspaceDocumentV4
+{
+    [JsonRequired]
+    public LegacyProjectWorkspaceStageV4 Stage { get; set; }
+
+    [JsonRequired]
+    public string Brief { get; set; } = string.Empty;
+
+    [JsonRequired]
+    public StoredScriptDocument? Script { get; set; }
+
+    [JsonRequired]
+    public StoredShotDocument[] Shots { get; set; } = [];
+
+    [JsonRequired]
+    public StoredReferenceAssetDocument[] ReferenceAssets { get; set; } = [];
+
+    [JsonRequired]
+    public bool IsScriptFrozen { get; set; }
+
+    [JsonRequired]
+    public bool AreShotsFrozen { get; set; }
+
+    [JsonRequired]
+    public long WorkspaceRevision { get; set; }
+}
+
+internal enum LegacyProjectWorkspaceStageV3
+{
+    Brief = 0,
+    ScriptDraft = 1,
+    ShotDraft = 2,
+    ReferenceAssetsReady = 3
+}
+
 internal sealed class LegacyProjectDocumentV3
 {
     [JsonRequired]
@@ -212,7 +280,7 @@ internal sealed class LegacyProjectDocumentV3
 internal sealed class LegacyStoredWorkspaceDocumentV3
 {
     [JsonRequired]
-    public ProjectWorkspaceStage Stage { get; set; }
+    public LegacyProjectWorkspaceStageV3 Stage { get; set; }
 
     [JsonRequired]
     public string Brief { get; set; } = string.Empty;
@@ -536,6 +604,7 @@ internal sealed class LegacyStoredImagePromptDocumentV1
     WriteIndented = true,
     GenerationMode = JsonSourceGenerationMode.Metadata)]
 [JsonSerializable(typeof(ProjectDocument))]
+[JsonSerializable(typeof(LegacyProjectDocumentV4))]
 [JsonSerializable(typeof(LegacyProjectDocumentV3))]
 [JsonSerializable(typeof(LegacyProjectDocumentV2))]
 [JsonSerializable(typeof(LegacyProjectDocumentV1))]

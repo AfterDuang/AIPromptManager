@@ -14,7 +14,8 @@ namespace AIPromptManager.Projects.Storage;
 
 internal sealed class ProjectJsonStore
 {
-    internal const int CurrentSchemaVersion = 4;
+    internal const int CurrentSchemaVersion = 5;
+    internal const int LegacySchemaVersionV4 = 4;
     internal const int LegacySchemaVersionV3 = 3;
     internal const int LegacySchemaVersionV2 = 2;
     internal const int LegacySchemaVersionV1 = 1;
@@ -244,7 +245,14 @@ internal sealed class ProjectJsonStore
 
         if (backup.Document is not null)
         {
-            if (backup.LegacyDocumentV3 is not null)
+            if (backup.LegacyDocumentV4 is not null)
+            {
+                await RestoreLegacyV4PrimaryNoLockAsync(
+                    projectId,
+                    backup.LegacyDocumentV4,
+                    cancellationToken).ConfigureAwait(false);
+            }
+            else if (backup.LegacyDocumentV3 is not null)
             {
                 await RestoreLegacyV3PrimaryNoLockAsync(
                     projectId,
@@ -411,7 +419,7 @@ internal sealed class ProjectJsonStore
                 Array.Empty<ShotDraftDto>(),
                 Array.Empty<ReferenceAssetPromptDto>(),
                 IsScriptFrozen: false,
-                AreShotsFrozen: false,
+                AreReferenceAssetsFrozen: false,
                 WorkspaceRevision: 1));
     }
 
@@ -435,7 +443,7 @@ internal sealed class ProjectJsonStore
                 Array.Empty<ShotDraftDto>(),
                 Array.Empty<ReferenceAssetPromptDto>(),
                 IsScriptFrozen: false,
-                AreShotsFrozen: false,
+                AreReferenceAssetsFrozen: false,
                 WorkspaceRevision: 1));
     }
 
@@ -487,7 +495,7 @@ internal sealed class ProjectJsonStore
             Array.AsReadOnly(shots),
             Array.AsReadOnly(referenceAssets),
             stored.IsScriptFrozen,
-            stored.AreShotsFrozen,
+            stored.AreReferenceAssetsFrozen,
             stored.WorkspaceRevision);
     }
 
@@ -540,7 +548,8 @@ internal sealed class ProjectJsonStore
                 })
                 .ToArray(),
             IsScriptFrozen = workspace.IsScriptFrozen,
-            AreShotsFrozen = workspace.AreShotsFrozen,
+            AreReferenceAssetsFrozen =
+                workspace.AreReferenceAssetsFrozen,
             WorkspaceRevision = workspace.WorkspaceRevision
         };
     }
@@ -710,6 +719,24 @@ internal sealed class ProjectJsonStore
                 return DocumentReadResult.Success(migrated, legacyV1: legacy);
             }
 
+            if (schemaKind == SchemaDocumentKind.LegacyV4)
+            {
+                LegacyProjectDocumentV4? legacy = JsonSerializer.Deserialize(
+                    envelope.RootElement,
+                    ProjectJsonSerializerContext.Default.LegacyProjectDocumentV4);
+
+                if (legacy is null)
+                {
+                    return DocumentReadResult.Failed(
+                        ProjectErrorCode.StorageCorrupted);
+                }
+
+                ValidateLegacyV4Document(legacy, expectedProjectId);
+                ProjectDocument migrated = MigrateLegacyV4Document(legacy);
+                ValidateDocument(migrated, expectedProjectId);
+                return DocumentReadResult.Success(migrated, legacyV4: legacy);
+            }
+
             if (schemaKind == SchemaDocumentKind.LegacyV3)
             {
                 LegacyProjectDocumentV3? legacy = JsonSerializer.Deserialize(
@@ -830,11 +857,49 @@ internal sealed class ProjectJsonStore
         return schemaVersion switch
         {
             CurrentSchemaVersion => SchemaDocumentKind.Current,
+            LegacySchemaVersionV4 => SchemaDocumentKind.LegacyV4,
             LegacySchemaVersionV3 => SchemaDocumentKind.LegacyV3,
             LegacySchemaVersionV2 => SchemaDocumentKind.LegacyV2,
             LegacySchemaVersionV1 => SchemaDocumentKind.LegacyV1,
             _ => SchemaDocumentKind.Unsupported
         };
+    }
+
+    private async Task RestoreLegacyV4PrimaryNoLockAsync(
+        Guid projectId,
+        LegacyProjectDocumentV4 document,
+        CancellationToken cancellationToken)
+    {
+        string projectDirectory = GetProjectDirectoryPath(projectId);
+        string primaryPath = Path.Combine(projectDirectory, ProjectFileName);
+        string temporaryPath = Path.Combine(
+            projectDirectory,
+            $".legacy-v4-recovery-{Guid.NewGuid():N}.tmp");
+
+        try
+        {
+            Directory.CreateDirectory(projectDirectory);
+            await WriteLegacyV4TemporaryFileAsync(
+                temporaryPath,
+                document,
+                cancellationToken).ConfigureAwait(false);
+            ReplaceOrMoveWithoutBackup(temporaryPath, primaryPath);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception exception)
+            when (ProjectStorageRootResolver.IsStorageException(exception))
+        {
+            throw StorageUnavailable(
+                "已读取有效的 schema v4 备份，但无法恢复项目主文件。",
+                exception);
+        }
+        finally
+        {
+            TryDeleteTemporaryFile(temporaryPath);
+        }
     }
 
     private async Task RestorePrimaryNoLockAsync(
@@ -1027,6 +1092,20 @@ internal sealed class ProjectJsonStore
             stream,
             document,
             ProjectJsonSerializerContext.Default.LegacyProjectDocumentV3,
+            cancellationToken).ConfigureAwait(false);
+        await FlushToDiskAsync(stream, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task WriteLegacyV4TemporaryFileAsync(
+        string path,
+        LegacyProjectDocumentV4 document,
+        CancellationToken cancellationToken)
+    {
+        await using FileStream stream = CreateTemporaryWriteStream(path);
+        await JsonSerializer.SerializeAsync(
+            stream,
+            document,
+            ProjectJsonSerializerContext.Default.LegacyProjectDocumentV4,
             cancellationToken).ConfigureAwait(false);
         await FlushToDiskAsync(stream, cancellationToken).ConfigureAwait(false);
     }
@@ -1235,7 +1314,121 @@ internal sealed class ProjectJsonStore
             document.UpdatedAtUtc,
             document.Workspace);
 
+        LegacyStoredWorkspaceDocumentV3 stored = document.Workspace;
+        if (stored.Brief is null ||
+            stored.Shots is null ||
+            stored.ReferenceAssets is null ||
+            !Enum.IsDefined(stored.Stage))
+        {
+            throw Corrupted("schema v3 项目工作台数据不完整。");
+        }
+
+        bool shapeIsValid = stored.Stage switch
+        {
+            LegacyProjectWorkspaceStageV3.Brief =>
+                stored.Script is null &&
+                stored.Shots.Length == 0 &&
+                stored.ReferenceAssets.Length == 0 &&
+                !stored.IsScriptFrozen &&
+                !stored.AreShotsFrozen,
+            LegacyProjectWorkspaceStageV3.ScriptDraft =>
+                stored.Script is not null &&
+                stored.Shots.Length == 0 &&
+                stored.ReferenceAssets.Length == 0 &&
+                !stored.IsScriptFrozen &&
+                !stored.AreShotsFrozen,
+            LegacyProjectWorkspaceStageV3.ShotDraft =>
+                stored.Script is not null &&
+                stored.Shots.Length > 0 &&
+                stored.ReferenceAssets.Length == 0 &&
+                stored.IsScriptFrozen &&
+                !stored.AreShotsFrozen,
+            LegacyProjectWorkspaceStageV3.ReferenceAssetsReady =>
+                stored.Script is not null &&
+                stored.Shots.Length > 0 &&
+                stored.IsScriptFrozen &&
+                stored.AreShotsFrozen,
+            _ => false
+        };
+
+        if (!shapeIsValid)
+        {
+            throw Corrupted("schema v3 项目工作台阶段无效。");
+        }
+
         ProjectDocument migrated = MigrateLegacyV3Document(document);
+        ValidateDocument(migrated, expectedProjectId);
+    }
+
+    private void ValidateLegacyV4Document(
+        LegacyProjectDocumentV4 document,
+        Guid expectedProjectId)
+    {
+        ValidateMetadata(
+            document.SchemaVersion,
+            LegacySchemaVersionV4,
+            document.Id,
+            expectedProjectId,
+            document.Name,
+            document.CreatedAtUtc,
+            document.UpdatedAtUtc,
+            document.Workspace);
+
+        LegacyStoredWorkspaceDocumentV4 stored = document.Workspace;
+        if (stored.Brief is null ||
+            stored.Shots is null ||
+            stored.ReferenceAssets is null ||
+            document.AgentConversation is null ||
+            document.AgentConversation.Turns is null ||
+            !Enum.IsDefined(stored.Stage))
+        {
+            throw Corrupted("schema v4 项目数据不完整。");
+        }
+
+        bool shapeIsValid = stored.Stage switch
+        {
+            LegacyProjectWorkspaceStageV4.Brief =>
+                stored.Script is null &&
+                stored.Shots.Length == 0 &&
+                stored.ReferenceAssets.Length == 0 &&
+                !stored.IsScriptFrozen &&
+                !stored.AreShotsFrozen,
+            LegacyProjectWorkspaceStageV4.ScriptDraft =>
+                stored.Script is not null &&
+                stored.Shots.Length == 0 &&
+                stored.ReferenceAssets.Length == 0 &&
+                !stored.IsScriptFrozen &&
+                !stored.AreShotsFrozen,
+            LegacyProjectWorkspaceStageV4.ShotDraft =>
+                stored.Script is not null &&
+                stored.Shots.Length > 0 &&
+                stored.ReferenceAssets.Length == 0 &&
+                stored.IsScriptFrozen &&
+                !stored.AreShotsFrozen,
+            LegacyProjectWorkspaceStageV4.ReferenceAssetsReady =>
+                stored.Script is not null &&
+                stored.Shots.Length > 0 &&
+                stored.IsScriptFrozen &&
+                stored.AreShotsFrozen,
+            _ => false
+        };
+
+        if (!shapeIsValid)
+        {
+            throw Corrupted("schema v4 项目工作台阶段无效。");
+        }
+
+        if (document.AgentConversation.Turns.Any(turn =>
+                turn is null ||
+                turn.Target is null ||
+                (int)turn.Target.Kind < (int)ProjectAgentTargetKind.Script ||
+                (int)turn.Target.Kind >
+                    (int)ProjectAgentTargetKind.ReferenceAsset))
+        {
+            throw Corrupted("schema v4 项目 Agent 目标无效。");
+        }
+
+        ProjectDocument migrated = MigrateLegacyV4Document(document);
         ValidateDocument(migrated, expectedProjectId);
     }
 
@@ -1414,7 +1607,17 @@ internal sealed class ProjectJsonStore
             UpdatedAtUtc = document.UpdatedAtUtc,
             Workspace = new StoredWorkspaceDocument
             {
-                Stage = stored.Stage,
+                Stage = stored.Stage switch
+                {
+                    LegacyProjectWorkspaceStageV3.Brief =>
+                        ProjectWorkspaceStage.Brief,
+                    LegacyProjectWorkspaceStageV3.ScriptDraft =>
+                        ProjectWorkspaceStage.ScriptDraft,
+                    LegacyProjectWorkspaceStageV3.ShotDraft or
+                    LegacyProjectWorkspaceStageV3.ReferenceAssetsReady =>
+                        ProjectWorkspaceStage.ShotDraft,
+                    _ => throw Corrupted("schema v3 工作台阶段无效。")
+                },
                 Brief = stored.Brief,
                 Script = stored.Script is null
                     ? null
@@ -1452,7 +1655,9 @@ internal sealed class ProjectJsonStore
                             }).ToArray()
                     }).ToArray(),
                 IsScriptFrozen = stored.IsScriptFrozen,
-                AreShotsFrozen = stored.AreShotsFrozen,
+                AreReferenceAssetsFrozen = stored.Stage is
+                    LegacyProjectWorkspaceStageV3.ShotDraft or
+                    LegacyProjectWorkspaceStageV3.ReferenceAssetsReady,
                 WorkspaceRevision = 0
             },
             AgentConversation = new StoredProjectAgentConversationDocument
@@ -1460,6 +1665,45 @@ internal sealed class ProjectJsonStore
                 NextTurnSequence = 1,
                 Turns = []
             }
+        };
+    }
+
+    private static ProjectDocument MigrateLegacyV4Document(
+        LegacyProjectDocumentV4 document)
+    {
+        LegacyStoredWorkspaceDocumentV4 stored = document.Workspace;
+        ProjectWorkspaceStage stage = stored.Stage switch
+        {
+            LegacyProjectWorkspaceStageV4.Brief =>
+                ProjectWorkspaceStage.Brief,
+            LegacyProjectWorkspaceStageV4.ScriptDraft =>
+                ProjectWorkspaceStage.ScriptDraft,
+            LegacyProjectWorkspaceStageV4.ShotDraft or
+            LegacyProjectWorkspaceStageV4.ReferenceAssetsReady =>
+                ProjectWorkspaceStage.ShotDraft,
+            _ => throw Corrupted("schema v4 工作台阶段无效。")
+        };
+
+        return new ProjectDocument
+        {
+            SchemaVersion = CurrentSchemaVersion,
+            Id = document.Id,
+            Name = document.Name,
+            CreatedAtUtc = document.CreatedAtUtc,
+            UpdatedAtUtc = document.UpdatedAtUtc,
+            Workspace = new StoredWorkspaceDocument
+            {
+                Stage = stage,
+                Brief = stored.Brief,
+                Script = stored.Script,
+                Shots = stored.Shots,
+                ReferenceAssets = stored.ReferenceAssets,
+                IsScriptFrozen = stage == ProjectWorkspaceStage.ShotDraft,
+                AreReferenceAssetsFrozen =
+                    stage == ProjectWorkspaceStage.ShotDraft,
+                WorkspaceRevision = stored.WorkspaceRevision
+            },
+            AgentConversation = document.AgentConversation
         };
     }
 
@@ -1496,15 +1740,28 @@ internal sealed class ProjectJsonStore
                 Array.Empty<ReferenceImageAttachmentDto>()))
             .ToArray();
 
+        ProjectWorkspaceStage stage = stored.Stage switch
+        {
+            LegacyProjectWorkspaceStageV2.Brief =>
+                ProjectWorkspaceStage.Brief,
+            LegacyProjectWorkspaceStageV2.ScriptDraft =>
+                ProjectWorkspaceStage.ScriptDraft,
+            LegacyProjectWorkspaceStageV2.ShotDraft or
+            LegacyProjectWorkspaceStageV2.ReferenceAssetsReady =>
+                ProjectWorkspaceStage.ShotDraft,
+            _ => throw Corrupted("schema v2 工作台阶段无效。")
+        };
+
         ProjectWorkspaceDto workspace = new(
             document.Id,
-            (ProjectWorkspaceStage)(int)stored.Stage,
+            stage,
             stored.Brief,
             script,
             Array.AsReadOnly(shots),
             Array.AsReadOnly(assets),
-            stored.IsScriptFrozen,
-            stored.AreShotsFrozen,
+            IsScriptFrozen: stage == ProjectWorkspaceStage.ShotDraft,
+            AreReferenceAssetsFrozen:
+                stage == ProjectWorkspaceStage.ShotDraft,
             WorkspaceRevision: 0);
 
         return new ProjectDocument
@@ -1563,7 +1820,8 @@ internal sealed class ProjectJsonStore
             Array.AsReadOnly(shots),
             Array.Empty<ReferenceAssetPromptDto>(),
             IsScriptFrozen: stage == ProjectWorkspaceStage.ShotDraft,
-            AreShotsFrozen: false,
+            AreReferenceAssetsFrozen:
+                stage == ProjectWorkspaceStage.ShotDraft,
             WorkspaceRevision: 0);
 
         return new ProjectDocument
@@ -1817,6 +2075,7 @@ internal sealed class ProjectJsonStore
     private enum SchemaDocumentKind
     {
         Current,
+        LegacyV4,
         LegacyV3,
         LegacyV2,
         LegacyV1,
@@ -1827,23 +2086,32 @@ internal sealed class ProjectJsonStore
     private readonly record struct DocumentReadResult(
         bool Exists,
         ProjectDocument? Document,
+        LegacyProjectDocumentV4? LegacyDocumentV4,
         LegacyProjectDocumentV3? LegacyDocumentV3,
         LegacyProjectDocumentV2? LegacyDocumentV2,
         LegacyProjectDocumentV1? LegacyDocumentV1,
         ProjectErrorCode? ErrorCode)
     {
         public static DocumentReadResult Missing =>
-            new(false, null, null, null, null, null);
+            new(false, null, null, null, null, null, null);
 
         public static DocumentReadResult Success(
             ProjectDocument document,
+            LegacyProjectDocumentV4? legacyV4 = null,
             LegacyProjectDocumentV3? legacyV3 = null,
             LegacyProjectDocumentV2? legacyV2 = null,
             LegacyProjectDocumentV1? legacyV1 = null) =>
-            new(true, document, legacyV3, legacyV2, legacyV1, null);
+            new(
+                true,
+                document,
+                legacyV4,
+                legacyV3,
+                legacyV2,
+                legacyV1,
+                null);
 
         public static DocumentReadResult Failed(ProjectErrorCode errorCode) =>
-            new(true, null, null, null, null, errorCode);
+            new(true, null, null, null, null, null, errorCode);
     }
 }
 

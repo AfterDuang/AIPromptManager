@@ -671,6 +671,12 @@ public sealed partial class InMemoryProjectWorkspaceService
             candidate.WorkspaceRevision = checked(
                 current.WorkspaceRevision + 1);
             ProjectWorkspaceDto workspace = candidate.CreateSnapshot();
+            HashSet<Guid> retainedAssetIds = workspace.ReferenceAssets
+                .Select(value => value.Id)
+                .ToHashSet();
+            ReferenceAssetPromptDto[] removedAssets = current.ReferenceAssets
+                .Where(value => !retainedAssetIds.Contains(value.Id))
+                .ToArray();
 
             if (ProjectWorkspaceValidation.ValidateWorkspace(
                     workspace,
@@ -700,6 +706,14 @@ public sealed partial class InMemoryProjectWorkspaceService
             await _store.WriteProjectNoLockAsync(document, cancellationToken)
                 .ConfigureAwait(false);
             _activeProposals.TryRemove(command.ProjectId, out _);
+
+            foreach (ReferenceAssetPromptDto removedAsset in removedAssets)
+            {
+                _referenceImageStore.DeleteReferenceImagesBestEffort(
+                    command.ProjectId,
+                    removedAsset.Id,
+                    removedAsset.ReferenceImages);
+            }
 
             return new ApplyProjectAgentRevisionResult(
                 true,
@@ -1046,9 +1060,13 @@ public sealed partial class InMemoryProjectWorkspaceService
             {
                 ProjectWorkspaceReopenTarget.Script => turn.Target.Kind is
                     ProjectAgentTargetKind.Shot or
-                    ProjectAgentTargetKind.ReferenceAsset,
-                ProjectWorkspaceReopenTarget.Shots => turn.Target.Kind ==
-                    ProjectAgentTargetKind.ReferenceAsset,
+                    ProjectAgentTargetKind.ReferenceAsset or
+                    ProjectAgentTargetKind.ShotStage or
+                    ProjectAgentTargetKind.ReferenceAssetStage,
+                ProjectWorkspaceReopenTarget.ReferenceAssets =>
+                    turn.Target.Kind is
+                        ProjectAgentTargetKind.Shot or
+                        ProjectAgentTargetKind.ShotStage,
                 _ => false
             };
 
@@ -1412,6 +1430,7 @@ public sealed partial class InMemoryProjectWorkspaceService
         switch (suppliedTarget.Kind)
         {
             case ProjectAgentTargetKind.Script:
+            case ProjectAgentTargetKind.ScriptStage:
                 if (current.Script is null)
                 {
                     return Error(
@@ -1428,7 +1447,7 @@ public sealed partial class InMemoryProjectWorkspaceService
                 }
 
                 trustedTarget = new ProjectAgentTargetDto(
-                    ProjectAgentTargetKind.Script,
+                    suppliedTarget.Kind,
                     null,
                     null,
                     suppliedTarget.LabelSnapshot);
@@ -1448,7 +1467,7 @@ public sealed partial class InMemoryProjectWorkspaceService
                 if (current.Stage != ProjectWorkspaceStage.ShotDraft ||
                     current.Script is null ||
                     !current.IsScriptFrozen ||
-                    current.AreShotsFrozen)
+                    !current.AreReferenceAssetsFrozen)
                 {
                     return Error(
                         ProjectWorkspaceErrorCode.UpstreamFrozen,
@@ -1475,9 +1494,10 @@ public sealed partial class InMemoryProjectWorkspaceService
                 }
 
                 if (current.Stage !=
-                        ProjectWorkspaceStage.ReferenceAssetsReady ||
+                        ProjectWorkspaceStage.ReferenceAssetsDraft ||
                     current.Script is null ||
-                    !current.AreShotsFrozen)
+                    !current.IsScriptFrozen ||
+                    current.AreReferenceAssetsFrozen)
                 {
                     return Error(
                         ProjectWorkspaceErrorCode.UpstreamFrozen,
@@ -1488,6 +1508,43 @@ public sealed partial class InMemoryProjectWorkspaceService
                     ProjectAgentTargetKind.ReferenceAsset,
                     null,
                     asset.Id,
+                    suppliedTarget.LabelSnapshot);
+                break;
+
+            case ProjectAgentTargetKind.ReferenceAssetStage:
+                if (current.Stage !=
+                        ProjectWorkspaceStage.ReferenceAssetsDraft ||
+                    current.Script is null ||
+                    !current.IsScriptFrozen ||
+                    current.AreReferenceAssetsFrozen)
+                {
+                    return Error(
+                        ProjectWorkspaceErrorCode.UpstreamFrozen,
+                        "当前参考图设定阶段不能通过 Agent 批量修订。");
+                }
+
+                trustedTarget = new ProjectAgentTargetDto(
+                    ProjectAgentTargetKind.ReferenceAssetStage,
+                    null,
+                    null,
+                    suppliedTarget.LabelSnapshot);
+                break;
+
+            case ProjectAgentTargetKind.ShotStage:
+                if (current.Stage != ProjectWorkspaceStage.ShotDraft ||
+                    current.Script is null ||
+                    !current.IsScriptFrozen ||
+                    !current.AreReferenceAssetsFrozen)
+                {
+                    return Error(
+                        ProjectWorkspaceErrorCode.UpstreamFrozen,
+                        "当前分镜阶段不能通过 Agent 批量修订。");
+                }
+
+                trustedTarget = new ProjectAgentTargetDto(
+                    ProjectAgentTargetKind.ShotStage,
+                    null,
+                    null,
                     suppliedTarget.LabelSnapshot);
                 break;
 
@@ -1516,6 +1573,7 @@ public sealed partial class InMemoryProjectWorkspaceService
         switch (prepared.Target.Kind)
         {
             case ProjectAgentTargetKind.Script:
+            case ProjectAgentTargetKind.ScriptStage:
             {
                 ProjectContentAgentResult<ScriptDraftDto> result =
                     await _agent.ReviseScriptAsync(
@@ -1565,6 +1623,7 @@ public sealed partial class InMemoryProjectWorkspaceService
                     await _agent.ReviseShotAsync(
                         snapshot.Script!,
                         snapshot.Shots,
+                        snapshot.ReferenceAssets,
                         target,
                         prepared.Instruction,
                         prepared.ModelRequest,
@@ -1635,7 +1694,6 @@ public sealed partial class InMemoryProjectWorkspaceService
                     await _agent.ReviseReferenceAssetAsync(
                         snapshot.Brief,
                         snapshot.Script!,
-                        snapshot.Shots,
                         snapshot.ReferenceAssets,
                         target,
                         prepared.Instruction,
@@ -1690,6 +1748,97 @@ public sealed partial class InMemoryProjectWorkspaceService
                     $"已准备参考图设定《{validatedAsset.Name}》的修订提案。");
             }
 
+
+            case ProjectAgentTargetKind.ReferenceAssetStage:
+            {
+                ProjectContentAgentResult<IReadOnlyList<ReferenceAssetPromptDto>>
+                    result = await _agent.ReviseReferenceAssetsAsync(
+                        snapshot.Brief,
+                        snapshot.Script!,
+                        snapshot.ReferenceAssets,
+                        prepared.Instruction,
+                        prepared.ModelRequest,
+                        cancellationToken).ConfigureAwait(false);
+
+                if (!result.IsSuccess || result.Value is null)
+                {
+                    return GeneratedRevision.Failed(
+                        MapAgentError(result.Failure, prepared.ModelRequest));
+                }
+
+                if (ProjectWorkspaceValidation.ValidateReferenceAssets(
+                        result.Value,
+                        Array.Empty<ShotDraftDto>(),
+                        out IReadOnlyList<ReferenceAssetPromptDto> validated)
+                    is not null ||
+                    ProjectWorkspaceValidation.ReferenceAssetsEqual(
+                        snapshot.ReferenceAssets,
+                        validated))
+                {
+                    return GeneratedRevision.Failed(
+                        InvalidAgentResponse(
+                            "Agent 返回的参考图设定阶段修订无效或没有实际变化。"));
+                }
+
+                return GeneratedRevision.ForReferenceAssetStage(
+                    validated,
+                    $"已准备 {validated.Count} 项参考图设定的阶段修订提案。");
+            }
+
+            case ProjectAgentTargetKind.ShotStage:
+            {
+                ProjectContentAgentResult<ShotBreakdownWithReferencesDto>
+                    result = await _agent.ReviseShotBreakdownAsync(
+                        snapshot.Script!,
+                        snapshot.ReferenceAssets,
+                        snapshot.Shots,
+                        prepared.Instruction,
+                        prepared.ModelRequest,
+                        cancellationToken).ConfigureAwait(false);
+
+                if (!result.IsSuccess || result.Value is null)
+                {
+                    return GeneratedRevision.Failed(
+                        MapAgentError(result.Failure, prepared.ModelRequest));
+                }
+
+                ShotBreakdownWithReferencesDto revised = result.Value;
+                if (ProjectWorkspaceValidation.ValidateShots(
+                        revised.Shots,
+                        out IReadOnlyList<ShotDraftDto> validatedShots,
+                        snapshot.Script!.DurationSeconds) is not null)
+                {
+                    return GeneratedRevision.Failed(
+                        InvalidAgentResponse("Agent 返回的分镜阶段修订无效。"));
+                }
+
+                IReadOnlyList<ReferenceAssetPromptDto> mappedAssets =
+                    MapReferenceAssetShotSequences(
+                        snapshot.ReferenceAssets,
+                        revised.ReferenceAssetShotSequences);
+                if (ProjectWorkspaceValidation.ValidateReferenceAssets(
+                        mappedAssets,
+                        validatedShots,
+                        out IReadOnlyList<ReferenceAssetPromptDto>
+                            validatedAssets) is not null ||
+                    (ProjectWorkspaceValidation.ShotsEqual(
+                        snapshot.Shots,
+                        validatedShots) &&
+                     ProjectWorkspaceValidation.ReferenceAssetsEqual(
+                        snapshot.ReferenceAssets,
+                        validatedAssets)))
+                {
+                    return GeneratedRevision.Failed(
+                        InvalidAgentResponse(
+                            "Agent 返回的分镜阶段修订或引用映射无效或没有实际变化。"));
+                }
+
+                return GeneratedRevision.ForShotStage(
+                    validatedShots,
+                    validatedAssets,
+                    $"已准备 {validatedShots.Count} 个镜头及引用映射的阶段修订提案。");
+            }
+
             default:
                 return GeneratedRevision.Failed(
                     Error(
@@ -1724,7 +1873,7 @@ public sealed partial class InMemoryProjectWorkspaceService
             if (current.Stage != ProjectWorkspaceStage.ShotDraft ||
                 current.Script is null ||
                 !current.IsScriptFrozen ||
-                current.AreShotsFrozen ||
+                !current.AreReferenceAssetsFrozen ||
                 shot.Sequence <= 0 ||
                 shot.Sequence > candidate.Shots.Count)
             {
@@ -1740,8 +1889,8 @@ public sealed partial class InMemoryProjectWorkspaceService
             ReferenceAssetPromptDto referenceAsset)
         {
             if (current.Stage !=
-                    ProjectWorkspaceStage.ReferenceAssetsReady ||
-                !current.AreShotsFrozen)
+                    ProjectWorkspaceStage.ReferenceAssetsDraft ||
+                current.AreReferenceAssetsFrozen)
             {
                 candidate = null;
                 return Error(
@@ -1762,6 +1911,38 @@ public sealed partial class InMemoryProjectWorkspaceService
 
             candidate.ReferenceAssets[index] =
                 CopyReferenceAsset(referenceAsset);
+        }
+        else if (generated.ReferenceAssetStage is
+            IReadOnlyList<ReferenceAssetPromptDto> referenceAssetStage)
+        {
+            if (current.Stage !=
+                    ProjectWorkspaceStage.ReferenceAssetsDraft ||
+                current.AreReferenceAssetsFrozen)
+            {
+                candidate = null;
+                return Error(
+                    ProjectWorkspaceErrorCode.WorkspaceChanged,
+                    "参考图设定阶段已不再可修订。");
+            }
+
+            candidate.SetReferenceAssets(referenceAssetStage);
+        }
+        else if (generated.ShotStage is
+            IReadOnlyList<ShotDraftDto> shotStage &&
+            generated.ShotStageReferenceAssets is
+                IReadOnlyList<ReferenceAssetPromptDto> shotStageAssets)
+        {
+            if (current.Stage != ProjectWorkspaceStage.ShotDraft ||
+                !current.AreReferenceAssetsFrozen)
+            {
+                candidate = null;
+                return Error(
+                    ProjectWorkspaceErrorCode.WorkspaceChanged,
+                    "分镜阶段已不再可修订。");
+            }
+
+            candidate.SetShots(shotStage);
+            candidate.SetReferenceAssets(shotStageAssets);
         }
         else
         {
@@ -1856,13 +2037,19 @@ public sealed partial class InMemoryProjectWorkspaceService
         string Summary,
         ScriptDraftDto? Script,
         ShotDraftDto? Shot,
-        ReferenceAssetPromptDto? ReferenceAsset)
+        ReferenceAssetPromptDto? ReferenceAsset,
+        IReadOnlyList<ShotDraftDto>? ShotStage,
+        IReadOnlyList<ReferenceAssetPromptDto>? ReferenceAssetStage,
+        IReadOnlyList<ReferenceAssetPromptDto>? ShotStageReferenceAssets)
     {
         public static GeneratedRevision Failed(ProjectWorkspaceError error)
         {
             return new GeneratedRevision(
                 error,
                 string.Empty,
+                null,
+                null,
+                null,
                 null,
                 null,
                 null);
@@ -1877,6 +2064,9 @@ public sealed partial class InMemoryProjectWorkspaceService
                 summary,
                 script,
                 null,
+                null,
+                null,
+                null,
                 null);
         }
 
@@ -1889,6 +2079,9 @@ public sealed partial class InMemoryProjectWorkspaceService
                 summary,
                 null,
                 shot,
+                null,
+                null,
+                null,
                 null);
         }
 
@@ -1901,7 +2094,41 @@ public sealed partial class InMemoryProjectWorkspaceService
                 summary,
                 null,
                 null,
-                referenceAsset);
+                referenceAsset,
+                null,
+                null,
+                null);
+        }
+
+        public static GeneratedRevision ForReferenceAssetStage(
+            IReadOnlyList<ReferenceAssetPromptDto> referenceAssets,
+            string summary)
+        {
+            return new GeneratedRevision(
+                null,
+                summary,
+                null,
+                null,
+                null,
+                null,
+                referenceAssets,
+                null);
+        }
+
+        public static GeneratedRevision ForShotStage(
+            IReadOnlyList<ShotDraftDto> shots,
+            IReadOnlyList<ReferenceAssetPromptDto> referenceAssets,
+            string summary)
+        {
+            return new GeneratedRevision(
+                null,
+                summary,
+                null,
+                null,
+                null,
+                shots,
+                null,
+                referenceAssets);
         }
 
         public ProjectAgentRevisionProposalDto CreateProposal(
@@ -1913,6 +2140,19 @@ public sealed partial class InMemoryProjectWorkspaceService
             DateTimeOffset createdAtUtc,
             DateTimeOffset expiresAtUtc)
         {
+            ShotStageContentDto? proposedShotStage = ShotStage is null ||
+                ShotStageReferenceAssets is null
+                    ? null
+                    : new ShotStageContentDto(
+                        ShotStage,
+                        Array.AsReadOnly(
+                            ShotStageReferenceAssets.Select(asset =>
+                                new ReferenceAssetShotUsageDto(
+                                    asset.Id,
+                                    Array.AsReadOnly(
+                                        asset.SourceShotSequences.ToArray())))
+                            .ToArray()));
+
             return new ProjectAgentRevisionProposalDto(
                 proposalId,
                 turnId,
@@ -1924,7 +2164,9 @@ public sealed partial class InMemoryProjectWorkspaceService
                 Summary,
                 Script,
                 Shot,
-                ReferenceAsset);
+                ReferenceAsset,
+                proposedShotStage,
+                ReferenceAssetStage);
         }
     }
 }

@@ -1,6 +1,7 @@
 using AIPromptManager.Projects;
 using AIPromptManager.Providers;
 using AIPromptManager.Workspaces;
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Storage;
 using Windows.Storage.Streams;
@@ -27,7 +28,7 @@ public enum ProjectWorkbenchOperation
     ImportingReferenceImages,
     RemovingReferenceImage,
     ReopeningScript,
-    ReopeningShots,
+    ReopeningReferenceAssets,
     PreparingAgentRevision,
     ApplyingAgentRevision,
     DiscardingAgentRevision
@@ -295,6 +296,90 @@ public sealed class ProjectAgentTurnItemViewModel
         $"{TargetLabel}，{StateText}，{CreatedAtText}";
 }
 
+public enum AgentProposalCardChangeKind
+{
+    Unchanged,
+    Modified,
+    Added,
+    Deleted
+}
+
+public sealed class AgentProposalFieldItemViewModel
+{
+    public AgentProposalFieldItemViewModel(
+        string label,
+        string value,
+        bool isChanged)
+    {
+        Label = label;
+        Value = string.IsNullOrWhiteSpace(value) ? "（空）" : value;
+        IsChanged = isChanged;
+    }
+
+    public string Label { get; }
+
+    public string Value { get; }
+
+    public bool IsChanged { get; }
+
+    public Visibility HighlightVisibility =>
+        IsChanged ? Visibility.Visible : Visibility.Collapsed;
+
+    public string AutomationName =>
+        $"{Label}：{Value}{(IsChanged ? "，已变化" : string.Empty)}";
+}
+
+public sealed class AgentProposalCardItemViewModel
+{
+    public AgentProposalCardItemViewModel(
+        string automationId,
+        string title,
+        AgentProposalCardChangeKind changeKind,
+        IReadOnlyList<AgentProposalFieldItemViewModel> fields,
+        string? impactText = null)
+    {
+        AutomationId = automationId;
+        Title = title;
+        ChangeKind = changeKind;
+        Fields = fields;
+        ImpactText = impactText ?? string.Empty;
+    }
+
+    public string AutomationId { get; }
+
+    public string Title { get; }
+
+    public AgentProposalCardChangeKind ChangeKind { get; }
+
+    public IReadOnlyList<AgentProposalFieldItemViewModel> Fields { get; }
+
+    public string ImpactText { get; }
+
+    public string ChangeKindText => ChangeKind switch
+    {
+        AgentProposalCardChangeKind.Modified => "修改",
+        AgentProposalCardChangeKind.Added => "新增",
+        AgentProposalCardChangeKind.Deleted => "删除",
+        _ => "保留"
+    };
+
+    public Visibility ImpactVisibility =>
+        string.IsNullOrWhiteSpace(ImpactText)
+            ? Visibility.Collapsed
+            : Visibility.Visible;
+
+    public Visibility DeletedVisibility =>
+        ChangeKind == AgentProposalCardChangeKind.Deleted
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+    public string AutomationName =>
+        $"{Title}，{ChangeKindText}" +
+        (string.IsNullOrWhiteSpace(ImpactText)
+            ? string.Empty
+            : $"，{ImpactText}");
+}
+
 public sealed class ShotDraftItemViewModel : INotifyPropertyChanged
 {
     private string _timeRange;
@@ -457,6 +542,11 @@ public sealed class ReferenceImageAttachmentItemViewModel :
     public string RemoveAutomationId =>
         $"Workbench.ReferenceAssets.Image.Remove.{Id:N}";
 
+    public string PreviewAutomationId =>
+        $"Workbench.ReferenceAssets.Image.Preview.{Id:N}";
+
+    public string PreviewAutomationName => $"预览参考图 {FileName}";
+
     public string AutomationName => $"参考图 {FileName}";
 
     public bool CanRemove
@@ -529,6 +619,7 @@ public sealed class ReferenceAssetPromptItemViewModel : INotifyPropertyChanged
     private string _description;
     private string _prompt;
     private bool _isReadOnly;
+    private bool _isMediaReadOnly;
 
     public ReferenceAssetPromptItemViewModel(ReferenceAssetPromptDto prompt)
     {
@@ -601,6 +692,15 @@ public sealed class ReferenceAssetPromptItemViewModel : INotifyPropertyChanged
     public string ImagesAddAutomationId =>
         $"Workbench.ReferenceAssets.Images.Add.{Sequence}";
 
+    public string ImagesListAutomationId =>
+        $"Workbench.ReferenceAssets.Images.List.{Sequence}";
+
+    public string MediaDropAutomationId =>
+        $"Workbench.ReferenceAssets.Images.Drop.{Sequence}";
+
+    public string MediaDropAutomationName =>
+        $"{CardTitle}图片区，可拖入 PNG、JPG 或 JPEG 图片";
+
     public int SelectedKindIndex
     {
         get => (int)_kind;
@@ -644,15 +744,29 @@ public sealed class ReferenceAssetPromptItemViewModel : INotifyPropertyChanged
             if (SetProperty(ref _isReadOnly, value))
             {
                 OnPropertyChanged(nameof(IsEditable));
-                OnPropertyChanged(nameof(CanAddImages));
             }
         }
     }
 
     public bool IsEditable => !IsReadOnly;
 
+    public bool IsMediaReadOnly
+    {
+        get => _isMediaReadOnly;
+        private set
+        {
+            if (SetProperty(ref _isMediaReadOnly, value))
+            {
+                OnPropertyChanged(nameof(IsMediaEditable));
+                OnPropertyChanged(nameof(CanAddImages));
+            }
+        }
+    }
+
+    public bool IsMediaEditable => !IsMediaReadOnly;
+
     public bool CanAddImages =>
-        IsEditable &&
+        IsMediaEditable &&
         ReferenceImages.Count < ReferenceImageRules.MaxImagesPerAsset;
 
     internal ReferenceAssetPromptDto ToDto()
@@ -668,14 +782,15 @@ public sealed class ReferenceAssetPromptItemViewModel : INotifyPropertyChanged
             ReferenceImages.Select(image => image.ToDto()).ToArray());
     }
 
-    internal void SetReadOnly(bool value)
+    internal void SetReadOnly(bool value, bool mediaReadOnly)
     {
         IsReadOnly = value;
+        IsMediaReadOnly = mediaReadOnly;
 
         foreach (ReferenceImageAttachmentItemViewModel image in
                  ReferenceImages)
         {
-            image.SetCanRemove(!value);
+            image.SetCanRemove(!mediaReadOnly);
         }
     }
 
@@ -887,7 +1002,7 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
     private ProjectWorkspaceStage _stage = ProjectWorkspaceStage.Brief;
     private ProjectWorkbenchOperation _operation;
     private bool _isScriptFrozen;
-    private bool _areShotsFrozen;
+    private bool _areReferenceAssetsFrozen;
     private string _brief = string.Empty;
     private string _scriptTitle = string.Empty;
     private string _scriptDurationSecondsText = string.Empty;
@@ -1221,11 +1336,17 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
                     "所选分镜已确认，仍保留为 Agent 上下文；重新编辑前不能请求修改。",
                 (ProjectAgentTargetKind.Script, _) =>
                     "Agent 将只为当前剧本准备修改提案。",
+                (ProjectAgentTargetKind.ScriptStage, _) =>
+                    "Agent 将为整个剧本阶段准备修改提案。",
                 (ProjectAgentTargetKind.Shot, _) =>
                     "Agent 将只为所选镜头准备修改提案。",
                 (ProjectAgentTargetKind.ReferenceAsset, _) =>
                     "Agent 将只为所选参考设定准备修改提案。",
-                _ => "请在画布中选择剧本、镜头或参考设定卡片。"
+                (ProjectAgentTargetKind.ReferenceAssetStage, _) =>
+                    $"Agent 将为参考设定阶段的 {ReferenceAssets.Count} 张卡准备一次完整提案。",
+                (ProjectAgentTargetKind.ShotStage, _) =>
+                    $"Agent 将为分镜阶段的 {Shots.Count} 张卡准备一次完整提案。",
+                _ => "请在画布中选择单张卡片或整个参考设定/分镜阶段。"
             };
         }
     }
@@ -1240,38 +1361,51 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
 
     public bool ShowAgentScriptReopen =>
         IsSelectedAgentTargetLocked &&
-        SelectedAgentTargetKind == ProjectAgentTargetKind.Script &&
+        (SelectedAgentTargetKind is ProjectAgentTargetKind.Script or
+            ProjectAgentTargetKind.ScriptStage) &&
         ShowScriptReopen;
 
-    public bool ShowAgentShotsReopen =>
+    public bool ShowAgentReferenceAssetsReopen =>
         IsSelectedAgentTargetLocked &&
-        SelectedAgentTargetKind == ProjectAgentTargetKind.Shot &&
-        ShowShotsReopen;
+        (SelectedAgentTargetKind is ProjectAgentTargetKind.ReferenceAsset or
+            ProjectAgentTargetKind.ReferenceAssetStage) &&
+        ShowReferenceAssetsReopen;
 
     public string AgentTargetLockTitle => SelectedAgentTargetKind switch
     {
         ProjectAgentTargetKind.Script => "剧本已锁定",
-        ProjectAgentTargetKind.Shot => "分镜已锁定",
+        ProjectAgentTargetKind.ScriptStage => "剧本阶段已锁定",
+        ProjectAgentTargetKind.Shot => "分镜上下文不可用",
+        ProjectAgentTargetKind.ReferenceAsset => "参考设定已冻结",
+        ProjectAgentTargetKind.ReferenceAssetStage => "参考设定阶段已冻结",
         _ => string.Empty
     };
 
     public string AgentTargetLockDescription =>
         SelectedAgentTargetKind switch
         {
-            ProjectAgentTargetKind.Script =>
+            ProjectAgentTargetKind.Script or
+                ProjectAgentTargetKind.ScriptStage =>
                 "剧本已确认并进入下游阶段。当前选择会保留，但必须先重新编辑剧本，才能输入或发送 Agent 修改要求。",
             ProjectAgentTargetKind.Shot =>
-                "分镜已确认并生成参考设定。当前选择会保留，但必须先重新编辑分镜，才能输入或发送 Agent 修改要求。",
+                "最终分镜阶段通常保持可编辑；若当前上下文不可用，请返回画布重新选择对应分镜。",
+            ProjectAgentTargetKind.ReferenceAsset or
+                ProjectAgentTargetKind.ReferenceAssetStage =>
+                "参考设定文字已用于生成分镜并被冻结；仍可管理图片，也可先重新编辑参考设定，再请求文字修改。",
             _ => string.Empty
         };
 
     public string AgentTargetReopenImpactText =>
         SelectedAgentTargetKind switch
         {
-            ProjectAgentTargetKind.Script =>
-                "确认后保留剧本、当前选择和未发送文字；清除全部分镜、参考设定及其本地图片副本。不会自动发送或调用模型。",
+            ProjectAgentTargetKind.Script or
+                ProjectAgentTargetKind.ScriptStage =>
+                "确认后保留剧本、当前选择和未发送文字；清除参考设定及其本地图片副本，并清空分镜。不会自动发送或调用模型。",
             ProjectAgentTargetKind.Shot =>
-                "确认后保留剧本、全部分镜、当前选择和未发送文字；清除参考设定及其本地图片副本。不会自动发送或调用模型。",
+                "分镜阶段不需要回退即可编辑；重新选择后不会清理剧本、参考设定或图片。",
+            ProjectAgentTargetKind.ReferenceAsset or
+                ProjectAgentTargetKind.ReferenceAssetStage =>
+                "确认后保留剧本、全部参考设定及其图片、当前选择和未发送文字；清空分镜与关联并恢复参考设定文字编辑。不会自动发送或调用模型。",
             _ => string.Empty
         };
 
@@ -1303,6 +1437,38 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
 
     public string AgentProposalTargetLabel =>
         _activeAgentProposal?.Target.LabelSnapshot ?? string.Empty;
+
+    public bool HasAgentProposalCards => AgentProposalCards.Count > 0;
+
+    public string AgentProposalChangeSummary
+    {
+        get
+        {
+            int modified = AgentProposalCards.Count(
+                card => card.ChangeKind ==
+                    AgentProposalCardChangeKind.Modified);
+            int added = AgentProposalCards.Count(
+                card => card.ChangeKind == AgentProposalCardChangeKind.Added);
+            int deleted = AgentProposalCards.Count(
+                card => card.ChangeKind ==
+                    AgentProposalCardChangeKind.Deleted);
+            int unchanged = AgentProposalCards.Count(
+                card => card.ChangeKind ==
+                    AgentProposalCardChangeKind.Unchanged);
+            return $"修改 {modified} · 新增 {added} · 删除 {deleted} · 保留 {unchanged}";
+        }
+    }
+
+    public string AgentProposalApplyText =>
+        _activeAgentProposal?.Target.Kind is
+            ProjectAgentTargetKind.ScriptStage or
+            ProjectAgentTargetKind.ReferenceAssetStage or
+            ProjectAgentTargetKind.ShotStage
+            ? "应用全部修改"
+            : "应用修改";
+
+    public string AgentProposalApplyAutomationName =>
+        $"{AgentProposalApplyText}，目标 {AgentProposalTargetLabel}";
 
     public DateTimeOffset? ActiveAgentProposalExpiresAtUtc =>
         _activeAgentProposal?.ExpiresAtUtc;
@@ -1366,6 +1532,12 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
         get;
     } = new();
 
+    public ObservableCollection<AgentProposalCardItemViewModel>
+        AgentProposalCards
+    {
+        get;
+    } = new();
+
     public bool IsLoaded
     {
         get => _isLoaded;
@@ -1422,7 +1594,7 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
             "正在加载项目 Agent 历史…",
         ProjectWorkbenchOperation.GeneratingScript => "正在生成剧本草稿…",
         ProjectWorkbenchOperation.CreatingProjectFromScript =>
-            "正在创建项目并拆分分镜…",
+            "正在创建项目并生成参考设定…",
         ProjectWorkbenchOperation.GeneratingShots => "正在拆分分镜…",
         ProjectWorkbenchOperation.GeneratingReferenceAssets =>
             "正在生成参考图设定…",
@@ -1432,8 +1604,8 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
             "正在移除参考图片…",
         ProjectWorkbenchOperation.ReopeningScript =>
             "正在清除下游并重新打开剧本…",
-        ProjectWorkbenchOperation.ReopeningShots =>
-            "正在清除参考图设定和本地副本并重新打开分镜…",
+        ProjectWorkbenchOperation.ReopeningReferenceAssets =>
+            "正在清除分镜并重新打开参考设定…",
         ProjectWorkbenchOperation.PreparingAgentRevision =>
             "正在准备 Agent 修改提案…",
         ProjectWorkbenchOperation.ApplyingAgentRevision =>
@@ -1445,17 +1617,16 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
 
     public bool HasScript => Stage is
         ProjectWorkspaceStage.ScriptDraft or
-        ProjectWorkspaceStage.ShotDraft or
-        ProjectWorkspaceStage.ReferenceAssetsReady;
+        ProjectWorkspaceStage.ReferenceAssetsDraft or
+        ProjectWorkspaceStage.ShotDraft;
 
     public bool HasShots =>
-        (Stage is
-            ProjectWorkspaceStage.ShotDraft or
-            ProjectWorkspaceStage.ReferenceAssetsReady) &&
+        Stage == ProjectWorkspaceStage.ShotDraft &&
         Shots.Count > 0;
 
     public bool HasReferenceAssets =>
-        Stage == ProjectWorkspaceStage.ReferenceAssetsReady;
+        Stage is ProjectWorkspaceStage.ReferenceAssetsDraft or
+            ProjectWorkspaceStage.ShotDraft;
 
     public bool IsReferenceAssetsEmpty =>
         HasReferenceAssets && ReferenceAssets.Count == 0;
@@ -1478,15 +1649,15 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
         }
     }
 
-    public bool AreShotsFrozen
+    public bool AreReferenceAssetsFrozen
     {
-        get => _areShotsFrozen;
+        get => _areReferenceAssetsFrozen;
         private set
         {
-            if (SetProperty(ref _areShotsFrozen, value))
+            if (SetProperty(ref _areReferenceAssetsFrozen, value))
             {
                 NotifyActionAvailabilityChanged();
-                OnPropertyChanged(nameof(ShotsStatusText));
+                OnPropertyChanged(nameof(ReferenceAssetsStatusText));
             }
         }
     }
@@ -1500,13 +1671,17 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
     public bool AreShotEditorsReadOnly =>
         !IsInteractionEnabled ||
         !HasShots ||
-        AreShotsFrozen ||
         Stage != ProjectWorkspaceStage.ShotDraft;
 
     public bool AreReferenceAssetEditorsReadOnly =>
         !IsInteractionEnabled ||
         !HasReferenceAssets ||
-        Stage != ProjectWorkspaceStage.ReferenceAssetsReady;
+        AreReferenceAssetsFrozen ||
+        Stage != ProjectWorkspaceStage.ReferenceAssetsDraft;
+
+    public bool AreReferenceAssetMediaEditorsReadOnly =>
+        !IsInteractionEnabled ||
+        !HasReferenceAssets;
 
     public bool ShowScriptActions =>
         HasScript &&
@@ -1514,30 +1689,29 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
         Stage == ProjectWorkspaceStage.ScriptDraft;
 
     public bool ShowShotActions =>
-        HasShots &&
-        !AreShotsFrozen &&
-        Stage == ProjectWorkspaceStage.ShotDraft;
+        false;
 
     public bool ShowReferenceAssetActions =>
         HasReferenceAssets &&
-        Stage == ProjectWorkspaceStage.ReferenceAssetsReady;
+        !AreReferenceAssetsFrozen &&
+        Stage == ProjectWorkspaceStage.ReferenceAssetsDraft;
 
     public bool ShowScriptReopen =>
         !IsScratch &&
         IsScriptFrozen &&
-        Stage is ProjectWorkspaceStage.ShotDraft or
-            ProjectWorkspaceStage.ReferenceAssetsReady;
+        Stage is ProjectWorkspaceStage.ReferenceAssetsDraft or
+            ProjectWorkspaceStage.ShotDraft;
 
-    public bool ShowShotsReopen =>
+    public bool ShowReferenceAssetsReopen =>
         !IsScratch &&
-        AreShotsFrozen &&
-        Stage == ProjectWorkspaceStage.ReferenceAssetsReady;
+        AreReferenceAssetsFrozen &&
+        Stage == ProjectWorkspaceStage.ShotDraft;
 
     public bool CanReopenScript =>
         ShowScriptReopen && IsInteractionEnabled;
 
-    public bool CanReopenShots =>
-        ShowShotsReopen && IsInteractionEnabled;
+    public bool CanReopenReferenceAssets =>
+        ShowReferenceAssetsReopen && IsInteractionEnabled;
 
     public string ScriptStatusText => IsScratch
         ? "临时草稿 · 尚未创建项目"
@@ -1545,17 +1719,19 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
             ? "已确认 · 可重新编辑"
             : "当前草稿 · 可编辑";
 
-    public string ShotsStatusText => AreShotsFrozen
-        ? "已确认 · 可重新编辑"
-        : "当前草稿 · 可编辑";
+    public string ShotsStatusText => HasShots
+        ? "当前草稿 · 可编辑"
+        : "待确认参考设定后生成";
 
     public string ReferenceAssetsStatusText => HasReferenceAssets
-        ? "已完成 · 可逐卡编辑"
-        : "待确认分镜后生成";
+        ? AreReferenceAssetsFrozen
+            ? "已用于生成分镜 · 文字冻结 · 图片仍可管理"
+            : "当前草稿 · 可编辑"
+        : "待确认剧本后生成";
 
     public string ConfirmScriptText => IsScratch
-        ? "创建项目并拆分分镜"
-        : "确认剧本并拆分分镜";
+        ? "创建项目并生成参考设定"
+        : "确认剧本并生成参考设定";
 
     public string Brief
     {
@@ -1627,14 +1803,14 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
 
     public bool CanGenerateShots =>
         SelectedExecutionModel is not null &&
-        ShowScriptActions &&
-        IsInteractionEnabled &&
-        IsScriptDraftValid;
+        ShowReferenceAssetActions &&
+        IsInteractionEnabled;
 
     public bool CanGenerateReferenceAssets =>
         SelectedExecutionModel is not null &&
-        ShowShotActions &&
-        IsInteractionEnabled;
+        ShowScriptActions &&
+        IsInteractionEnabled &&
+        IsScriptDraftValid;
 
     public ProjectWorkspaceErrorCode? ErrorCode
     {
@@ -1774,6 +1950,39 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
         }
     }
 
+    public void SelectScriptStageAgentTarget()
+    {
+        if (HasScript)
+        {
+            SetSelectedAgentTarget(
+                ProjectAgentTargetKind.ScriptStage,
+                null,
+                null);
+        }
+    }
+
+    public void SelectReferenceAssetStageAgentTarget()
+    {
+        if (HasReferenceAssets)
+        {
+            SetSelectedAgentTarget(
+                ProjectAgentTargetKind.ReferenceAssetStage,
+                null,
+                null);
+        }
+    }
+
+    public void SelectShotStageAgentTarget()
+    {
+        if (HasShots)
+        {
+            SetSelectedAgentTarget(
+                ProjectAgentTargetKind.ShotStage,
+                null,
+                null);
+        }
+    }
+
     public void SelectShotAgentTarget(int shotSequence)
     {
         if (Shots.Any(shot => shot.Sequence == shotSequence))
@@ -1806,6 +2015,16 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
         return SelectedAgentTargetKind == ProjectAgentTargetKind.Shot &&
             SelectedShotSequence == shotSequence;
     }
+
+    public bool IsScriptStageAgentTargetSelected =>
+        SelectedAgentTargetKind == ProjectAgentTargetKind.ScriptStage;
+
+    public bool IsReferenceAssetStageAgentTargetSelected =>
+        SelectedAgentTargetKind ==
+            ProjectAgentTargetKind.ReferenceAssetStage;
+
+    public bool IsShotStageAgentTargetSelected =>
+        SelectedAgentTargetKind == ProjectAgentTargetKind.ShotStage;
 
     public bool IsReferenceAssetAgentTargetSelected(Guid referenceAssetId)
     {
@@ -1906,6 +2125,7 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
         GenerateScriptCommand command = new(
             RequireProjectId(),
             Brief,
+            WorkspaceRevision,
             modelRequest);
 
         return RunWorkspaceOperationAsync(
@@ -1921,13 +2141,9 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
         WorkbenchModelRequestSnapshot? modelRequest =
             CaptureExecutionRequestSnapshot();
 
-        return IsScratch
-            ? CreateProjectAndGenerateShotsAsync(
-                modelRequest,
-                cancellationToken)
-            : GenerateShotsForProjectAsync(
-                modelRequest,
-                cancellationToken);
+        return GenerateShotsForProjectAsync(
+            modelRequest,
+            cancellationToken);
     }
 
     public Task<bool> GenerateReferenceAssetsAsync(
@@ -1935,9 +2151,17 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
     {
         WorkbenchModelRequestSnapshot? modelRequest =
             CaptureExecutionRequestSnapshot();
+        if (IsScratch)
+        {
+            return CreateProjectAndGenerateReferenceAssetsAsync(
+                modelRequest,
+                cancellationToken);
+        }
+
         GenerateReferenceAssetsCommand command = new(
             RequireProjectId(),
-            BuildShotDraft(),
+            BuildScriptDraft(),
+            WorkspaceRevision,
             modelRequest);
 
         return RunWorkspaceOperationAsync(
@@ -2251,16 +2475,16 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
             cancellationToken);
     }
 
-    public Task<bool> ReopenShotsAsync(
+    public Task<bool> ReopenReferenceAssetsAsync(
         CancellationToken cancellationToken = default)
     {
         ReopenProjectWorkspaceStageCommand command = new(
             RequireProjectId(),
-            ProjectWorkspaceReopenTarget.Shots,
+            ProjectWorkspaceReopenTarget.ReferenceAssets,
             Stage);
 
         return ReopenStageAndRefreshAgentConversationAsync(
-            ProjectWorkbenchOperation.ReopeningShots,
+            ProjectWorkbenchOperation.ReopeningReferenceAssets,
             command,
             cancellationToken);
     }
@@ -2748,6 +2972,8 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
         GenerateShotBreakdownCommand command = new(
             RequireProjectId(),
             BuildScriptDraft(),
+            BuildReferenceAssetDraft(),
+            WorkspaceRevision,
             modelRequest);
 
         return RunWorkspaceOperationAsync(
@@ -2759,7 +2985,7 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
             cancellationToken);
     }
 
-    private async Task<bool> CreateProjectAndGenerateShotsAsync(
+    private async Task<bool> CreateProjectAndGenerateReferenceAssetsAsync(
         WorkbenchModelRequestSnapshot? modelRequest,
         CancellationToken cancellationToken)
     {
@@ -2767,9 +2993,7 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
 
         if (!IsScratch)
         {
-            return await GenerateShotsForProjectAsync(
-                modelRequest,
-                cancellationToken);
+            return await GenerateReferenceAssetsAsync(cancellationToken);
         }
 
         if (!IsScriptDraftValid ||
@@ -2803,11 +3027,30 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
             PromoteScratch(project);
             await _scratchPromoted!(project, cancellationToken);
 
+            ProjectWorkspaceResult createdWorkspace =
+                await _workspaceService.GetWorkspaceAsync(
+                    project.Id,
+                    cancellationToken);
+
+            if (!IsValidResult(createdWorkspace) ||
+                !createdWorkspace.IsSuccess ||
+                !TryApplyWorkspace(createdWorkspace.Workspace))
+            {
+                SetServiceError(
+                    createdWorkspace.Error ??
+                    new ProjectWorkspaceError(
+                        ProjectWorkspaceErrorCode.StorageUnavailable,
+                        null,
+                        "The created workspace could not be loaded."));
+                return false;
+            }
+
             ProjectWorkspaceResult result = await _workspaceService
-                .GenerateShotBreakdownAsync(
-                    new GenerateShotBreakdownCommand(
+                .GenerateReferenceAssetsAsync(
+                    new GenerateReferenceAssetsCommand(
                         project.Id,
                         script,
+                        WorkspaceRevision,
                         modelRequest),
                     cancellationToken);
 
@@ -3064,9 +3307,10 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
             }
 
             RebuildShotLanes(
-                workspace.Stage == ProjectWorkspaceStage.ReferenceAssetsReady);
+                workspace.Stage == ProjectWorkspaceStage.ShotDraft);
             _isScriptFrozen = workspace.IsScriptFrozen;
-            _areShotsFrozen = workspace.AreShotsFrozen;
+            _areReferenceAssetsFrozen =
+                workspace.AreReferenceAssetsFrozen;
             _stage = workspace.Stage;
             _workspaceRevision = workspace.WorkspaceRevision;
             _editVersion = 0;
@@ -3074,7 +3318,7 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
             SaveErrorMessage = null;
             SaveState = ProjectDraftSaveState.Saved;
             OnPropertyChanged(nameof(IsScriptFrozen));
-            OnPropertyChanged(nameof(AreShotsFrozen));
+            OnPropertyChanged(nameof(AreReferenceAssetsFrozen));
             OnPropertyChanged(nameof(Stage));
             OnPropertyChanged(nameof(WorkspaceRevision));
             OnPropertyChanged(nameof(HasDurationValidationError));
@@ -3140,12 +3384,16 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
         bool isValid = _selectedAgentTargetKind switch
         {
             ProjectAgentTargetKind.Script => HasScript,
+            ProjectAgentTargetKind.ScriptStage => HasScript,
             ProjectAgentTargetKind.Shot =>
                 _selectedShotSequence is int shotSequence &&
                 Shots.Any(shot => shot.Sequence == shotSequence),
+            ProjectAgentTargetKind.ShotStage => HasShots,
             ProjectAgentTargetKind.ReferenceAsset =>
                 _selectedReferenceAssetId is Guid referenceAssetId &&
                 ReferenceAssets.Any(asset => asset.Id == referenceAssetId),
+            ProjectAgentTargetKind.ReferenceAssetStage =>
+                HasReferenceAssets,
             _ => false
         };
 
@@ -3169,14 +3417,15 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
         switch (_selectedAgentTargetKind)
         {
             case ProjectAgentTargetKind.Script:
+            case ProjectAgentTargetKind.ScriptStage:
                 if (!HasScript)
                 {
                     return AgentTargetEligibility.Unavailable;
                 }
 
                 if (IsScriptFrozen ||
-                    Stage is ProjectWorkspaceStage.ShotDraft or
-                        ProjectWorkspaceStage.ReferenceAssetsReady)
+                    Stage is ProjectWorkspaceStage.ReferenceAssetsDraft or
+                        ProjectWorkspaceStage.ShotDraft)
                 {
                     return AgentTargetEligibility.Locked;
                 }
@@ -3192,20 +3441,38 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
                     return AgentTargetEligibility.Unavailable;
                 }
 
-                if (AreShotsFrozen ||
-                    Stage == ProjectWorkspaceStage.ReferenceAssetsReady)
-                {
-                    return AgentTargetEligibility.Locked;
-                }
-
                 return Stage == ProjectWorkspaceStage.ShotDraft
+                    ? AgentTargetEligibility.Eligible
+                    : AgentTargetEligibility.Unavailable;
+
+            case ProjectAgentTargetKind.ShotStage:
+                return Stage == ProjectWorkspaceStage.ShotDraft && HasShots
                     ? AgentTargetEligibility.Eligible
                     : AgentTargetEligibility.Unavailable;
 
             case ProjectAgentTargetKind.ReferenceAsset
                 when _selectedReferenceAssetId is Guid referenceAssetId:
-                return Stage == ProjectWorkspaceStage.ReferenceAssetsReady &&
-                    ReferenceAssets.Any(asset => asset.Id == referenceAssetId)
+                if (!ReferenceAssets.Any(
+                        asset => asset.Id == referenceAssetId))
+                {
+                    return AgentTargetEligibility.Unavailable;
+                }
+
+                return AreReferenceAssetsFrozen
+                    ? AgentTargetEligibility.Locked
+                    : Stage == ProjectWorkspaceStage.ReferenceAssetsDraft
+                        ? AgentTargetEligibility.Eligible
+                        : AgentTargetEligibility.Unavailable;
+
+            case ProjectAgentTargetKind.ReferenceAssetStage:
+                if (!HasReferenceAssets)
+                {
+                    return AgentTargetEligibility.Unavailable;
+                }
+
+                return AreReferenceAssetsFrozen
+                    ? AgentTargetEligibility.Locked
+                    : Stage == ProjectWorkspaceStage.ReferenceAssetsDraft
                         ? AgentTargetEligibility.Eligible
                         : AgentTargetEligibility.Unavailable;
 
@@ -3229,6 +3496,12 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
                     null,
                     LimitAgentTargetLabel($"剧本：{title}"));
             }
+            case ProjectAgentTargetKind.ScriptStage when HasScript:
+                return new ProjectAgentTargetDto(
+                    ProjectAgentTargetKind.ScriptStage,
+                    null,
+                    null,
+                    "剧本阶段 · 1 张卡");
             case ProjectAgentTargetKind.Shot
                 when _selectedShotSequence is int shotSequence:
             {
@@ -3272,6 +3545,19 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
                     LimitAgentTargetLabel(
                         $"参考设定 {asset.Sequence:00}：{name}"));
             }
+            case ProjectAgentTargetKind.ReferenceAssetStage
+                when HasReferenceAssets:
+                return new ProjectAgentTargetDto(
+                    ProjectAgentTargetKind.ReferenceAssetStage,
+                    null,
+                    null,
+                    $"参考设定阶段 · {ReferenceAssets.Count} 张卡");
+            case ProjectAgentTargetKind.ShotStage when HasShots:
+                return new ProjectAgentTargetDto(
+                    ProjectAgentTargetKind.ShotStage,
+                    null,
+                    null,
+                    $"分镜阶段 · {Shots.Count} 张卡");
             default:
                 return null;
         }
@@ -3310,6 +3596,9 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
         OnPropertyChanged(nameof(SelectedAgentTargetKind));
         OnPropertyChanged(nameof(SelectedShotSequence));
         OnPropertyChanged(nameof(SelectedReferenceAssetId));
+        OnPropertyChanged(nameof(IsScriptStageAgentTargetSelected));
+        OnPropertyChanged(nameof(IsReferenceAssetStageAgentTargetSelected));
+        OnPropertyChanged(nameof(IsShotStageAgentTargetSelected));
         OnPropertyChanged(nameof(HasAgentTarget));
         OnPropertyChanged(nameof(AgentTargetLabel));
         NotifyAgentTargetEligibilityChanged();
@@ -3321,7 +3610,7 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
         OnPropertyChanged(nameof(IsSelectedAgentTargetEligible));
         OnPropertyChanged(nameof(IsSelectedAgentTargetLocked));
         OnPropertyChanged(nameof(ShowAgentScriptReopen));
-        OnPropertyChanged(nameof(ShowAgentShotsReopen));
+        OnPropertyChanged(nameof(ShowAgentReferenceAssetsReopen));
         OnPropertyChanged(nameof(AgentTargetLockTitle));
         OnPropertyChanged(nameof(AgentTargetLockDescription));
         OnPropertyChanged(nameof(AgentTargetReopenImpactText));
@@ -3331,6 +3620,7 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
 
     private void NotifyAgentProposalStateChanged()
     {
+        RebuildAgentProposalCards();
         OnPropertyChanged(nameof(HasActiveAgentProposal));
         OnPropertyChanged(nameof(AgentProposalSummary));
         OnPropertyChanged(nameof(AgentProposalTargetLabel));
@@ -3338,11 +3628,365 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
         OnPropertyChanged(nameof(IsActiveAgentProposalStale));
         OnPropertyChanged(nameof(IsActiveAgentProposalExpired));
         OnPropertyChanged(nameof(AgentProposalRevisionText));
+        OnPropertyChanged(nameof(HasAgentProposalCards));
+        OnPropertyChanged(nameof(AgentProposalChangeSummary));
+        OnPropertyChanged(nameof(AgentProposalApplyText));
+        OnPropertyChanged(nameof(AgentProposalApplyAutomationName));
         OnPropertyChanged(nameof(AgentProposalWarningText));
         OnPropertyChanged(nameof(CanEditAgentInstruction));
         OnPropertyChanged(nameof(CanSendAgentRequest));
         OnPropertyChanged(nameof(CanApplyAgentProposal));
         OnPropertyChanged(nameof(CanDiscardAgentProposal));
+    }
+
+    private void RebuildAgentProposalCards()
+    {
+        AgentProposalCards.Clear();
+        ProjectAgentRevisionProposalDto? proposal = _activeAgentProposal;
+
+        if (proposal is null)
+        {
+            return;
+        }
+
+        switch (proposal.Target.Kind)
+        {
+            case ProjectAgentTargetKind.Script:
+            case ProjectAgentTargetKind.ScriptStage:
+                if (proposal.ProposedScript is ScriptDraftDto script)
+                {
+                    AgentProposalCards.Add(BuildScriptProposalCard(script));
+                }
+                break;
+
+            case ProjectAgentTargetKind.Shot:
+                if (proposal.ProposedShot is ShotDraftDto shot)
+                {
+                    ShotDraftDto? current = Shots.FirstOrDefault(
+                        item => item.Sequence == shot.Sequence)?.ToDto();
+                    string referenceUsage =
+                        GetCurrentShotReferenceUsageText(shot.Sequence);
+                    AgentProposalCards.Add(BuildShotProposalCard(
+                        shot,
+                        current,
+                        current is null
+                            ? AgentProposalCardChangeKind.Added
+                            : AgentProposalCardChangeKind.Modified,
+                        referenceUsage,
+                        referenceUsage));
+                }
+                break;
+
+            case ProjectAgentTargetKind.ReferenceAsset:
+                if (proposal.ProposedReferenceAsset is
+                    ReferenceAssetPromptDto asset)
+                {
+                    ReferenceAssetPromptDto? current = ReferenceAssets
+                        .FirstOrDefault(item => item.Id == asset.Id)?.ToDto();
+                    AgentProposalCards.Add(BuildReferenceAssetProposalCard(
+                        asset,
+                        current,
+                        current is null
+                            ? AgentProposalCardChangeKind.Added
+                            : AgentProposalCardChangeKind.Modified));
+                }
+                break;
+
+            case ProjectAgentTargetKind.ShotStage:
+                BuildShotStageProposalCards(
+                    proposal.ProposedShotStage);
+                break;
+
+            case ProjectAgentTargetKind.ReferenceAssetStage:
+                BuildReferenceAssetStageProposalCards(
+                    proposal.ProposedReferenceAssetStage ??
+                    Array.Empty<ReferenceAssetPromptDto>());
+                break;
+        }
+    }
+
+    private AgentProposalCardItemViewModel BuildScriptProposalCard(
+        ScriptDraftDto candidate)
+    {
+        ScriptDraftDto? current = TryBuildScriptDraft(out ScriptDraftDto? draft)
+            ? draft
+            : null;
+        bool added = current is null;
+        bool titleChanged = added || !string.Equals(
+            current!.Title,
+            candidate.Title,
+            StringComparison.Ordinal);
+        bool durationChanged = added ||
+            current!.DurationSeconds != candidate.DurationSeconds;
+        bool contentChanged = added || !string.Equals(
+            current!.Content,
+            candidate.Content,
+            StringComparison.Ordinal);
+        return new AgentProposalCardItemViewModel(
+            "Workbench.Agent.Proposal.Card.Script",
+            "完整候选剧本",
+            added
+                ? AgentProposalCardChangeKind.Added
+                : titleChanged || durationChanged || contentChanged
+                    ? AgentProposalCardChangeKind.Modified
+                    : AgentProposalCardChangeKind.Unchanged,
+            new[]
+            {
+                new AgentProposalFieldItemViewModel(
+                    "标题",
+                    candidate.Title,
+                    titleChanged),
+                new AgentProposalFieldItemViewModel(
+                    "时长",
+                    $"{candidate.DurationSeconds} 秒",
+                    durationChanged),
+                new AgentProposalFieldItemViewModel(
+                    "正文",
+                    candidate.Content,
+                    contentChanged)
+            });
+    }
+
+    private void BuildShotStageProposalCards(
+        ShotStageContentDto? content)
+    {
+        IReadOnlyList<ShotDraftDto> candidates = content?.Shots ??
+            Array.Empty<ShotDraftDto>();
+        IReadOnlyList<ReferenceAssetShotUsageDto> proposedUsages =
+            content?.ReferenceUsages ??
+            Array.Empty<ReferenceAssetShotUsageDto>();
+        Dictionary<int, ShotDraftDto> current = Shots.ToDictionary(
+            item => item.Sequence,
+            item => item.ToDto());
+        Dictionary<int, ShotDraftDto> proposed = candidates.ToDictionary(
+            item => item.Sequence);
+
+        foreach (int sequence in current.Keys.Union(proposed.Keys).Order())
+        {
+            if (!proposed.TryGetValue(sequence, out ShotDraftDto? candidate))
+            {
+                AgentProposalCards.Add(BuildShotProposalCard(
+                    current[sequence],
+                    current[sequence],
+                    AgentProposalCardChangeKind.Deleted,
+                    GetCurrentShotReferenceUsageText(sequence),
+                    GetCurrentShotReferenceUsageText(sequence)));
+                continue;
+            }
+
+            current.TryGetValue(sequence, out ShotDraftDto? existing);
+            AgentProposalCards.Add(BuildShotProposalCard(
+                candidate,
+                existing,
+                existing is null
+                    ? AgentProposalCardChangeKind.Added
+                    : AgentProposalCardChangeKind.Modified,
+                GetProposedShotReferenceUsageText(
+                    sequence,
+                    proposedUsages),
+                existing is null
+                    ? null
+                    : GetCurrentShotReferenceUsageText(sequence)));
+        }
+    }
+
+    private AgentProposalCardItemViewModel BuildShotProposalCard(
+        ShotDraftDto candidate,
+        ShotDraftDto? current,
+        AgentProposalCardChangeKind requestedKind,
+        string candidateReferenceUsage,
+        string? currentReferenceUsage)
+    {
+        bool allChanged = requestedKind is
+            AgentProposalCardChangeKind.Added or
+            AgentProposalCardChangeKind.Deleted || current is null;
+        bool timeChanged = allChanged || !string.Equals(
+            current!.TimeRange,
+            candidate.TimeRange,
+            StringComparison.Ordinal);
+        bool descriptionChanged = allChanged || !string.Equals(
+            current!.Description,
+            candidate.Description,
+            StringComparison.Ordinal);
+        bool promptChanged = allChanged || !string.Equals(
+            current!.Prompt,
+            candidate.Prompt,
+            StringComparison.Ordinal);
+        bool referenceUsageChanged = allChanged || !string.Equals(
+            currentReferenceUsage,
+            candidateReferenceUsage,
+            StringComparison.Ordinal);
+        AgentProposalCardChangeKind actualKind = requestedKind ==
+                AgentProposalCardChangeKind.Modified &&
+            !timeChanged && !descriptionChanged && !promptChanged &&
+            !referenceUsageChanged
+                ? AgentProposalCardChangeKind.Unchanged
+                : requestedKind;
+        return new AgentProposalCardItemViewModel(
+            $"Workbench.Agent.Proposal.Card.Shot.{candidate.Sequence}",
+            $"镜头 {candidate.Sequence:00}",
+            actualKind,
+            new[]
+            {
+                new AgentProposalFieldItemViewModel(
+                    "时间范围", candidate.TimeRange, timeChanged),
+                new AgentProposalFieldItemViewModel(
+                    "画面描述", candidate.Description, descriptionChanged),
+                new AgentProposalFieldItemViewModel(
+                    "镜头提示词", candidate.Prompt, promptChanged),
+                new AgentProposalFieldItemViewModel(
+                    "关联参考设定",
+                    candidateReferenceUsage,
+                    referenceUsageChanged)
+            });
+    }
+
+    private string GetCurrentShotReferenceUsageText(int shotSequence)
+    {
+        return FormatReferenceAssetUsage(
+            ReferenceAssets
+                .Where(asset =>
+                    asset.SourceShotSequences.Contains(shotSequence))
+                .Select(asset => asset.Id));
+    }
+
+    private string GetProposedShotReferenceUsageText(
+        int shotSequence,
+        IReadOnlyList<ReferenceAssetShotUsageDto> usages)
+    {
+        return FormatReferenceAssetUsage(
+            usages
+                .Where(usage =>
+                    usage.SourceShotSequences.Contains(shotSequence))
+                .Select(usage => usage.ReferenceAssetId));
+    }
+
+    private string FormatReferenceAssetUsage(IEnumerable<Guid> assetIds)
+    {
+        string[] labels = assetIds
+            .Distinct()
+            .Select(id =>
+            {
+                ReferenceAssetPromptItemViewModel? asset =
+                    ReferenceAssets.FirstOrDefault(item => item.Id == id);
+                return asset is null
+                    ? $"参考设定 {id:N}"
+                    : $"参考设定 {asset.Sequence:00}：{asset.Name}";
+            })
+            .ToArray();
+
+        return labels.Length == 0 ? "无" : string.Join("、", labels);
+    }
+
+    private void BuildReferenceAssetStageProposalCards(
+        IReadOnlyList<ReferenceAssetPromptDto> candidates)
+    {
+        Dictionary<Guid, ReferenceAssetPromptDto> current = ReferenceAssets
+            .ToDictionary(item => item.Id, item => item.ToDto());
+        Dictionary<Guid, ReferenceAssetPromptDto> proposed = candidates
+            .ToDictionary(item => item.Id);
+        IEnumerable<Guid> orderedIds = current.Keys.Union(proposed.Keys)
+            .OrderBy(id => proposed.TryGetValue(id, out ReferenceAssetPromptDto? p)
+                ? p.Sequence
+                : current[id].Sequence);
+
+        foreach (Guid id in orderedIds)
+        {
+            if (!proposed.TryGetValue(id, out ReferenceAssetPromptDto? candidate))
+            {
+                ReferenceAssetPromptDto deleted = current[id];
+                AgentProposalCards.Add(BuildReferenceAssetProposalCard(
+                    deleted,
+                    deleted,
+                    AgentProposalCardChangeKind.Deleted));
+                continue;
+            }
+
+            current.TryGetValue(id, out ReferenceAssetPromptDto? existing);
+            AgentProposalCards.Add(BuildReferenceAssetProposalCard(
+                candidate,
+                existing,
+                existing is null
+                    ? AgentProposalCardChangeKind.Added
+                    : AgentProposalCardChangeKind.Modified));
+        }
+    }
+
+    private AgentProposalCardItemViewModel BuildReferenceAssetProposalCard(
+        ReferenceAssetPromptDto candidate,
+        ReferenceAssetPromptDto? current,
+        AgentProposalCardChangeKind requestedKind)
+    {
+        bool allChanged = requestedKind is
+            AgentProposalCardChangeKind.Added or
+            AgentProposalCardChangeKind.Deleted || current is null;
+        bool kindChanged = allChanged || current!.Kind != candidate.Kind;
+        bool nameChanged = allChanged || !string.Equals(
+            current!.Name, candidate.Name, StringComparison.Ordinal);
+        bool descriptionChanged = allChanged || !string.Equals(
+            current!.Description,
+            candidate.Description,
+            StringComparison.Ordinal);
+        bool sourcesChanged = allChanged || !current!.SourceShotSequences
+            .SequenceEqual(candidate.SourceShotSequences);
+        bool promptChanged = allChanged || !string.Equals(
+            current!.Prompt, candidate.Prompt, StringComparison.Ordinal);
+        bool imagesChanged = allChanged || !current!.ReferenceImages
+            .Select(image => image.Id)
+            .SequenceEqual(candidate.ReferenceImages.Select(image => image.Id));
+        bool anyChanged = kindChanged || nameChanged || descriptionChanged ||
+            sourcesChanged || promptChanged || imagesChanged;
+        AgentProposalCardChangeKind actualKind = requestedKind ==
+                AgentProposalCardChangeKind.Modified && !anyChanged
+            ? AgentProposalCardChangeKind.Unchanged
+            : requestedKind;
+        string sourceText = candidate.SourceShotSequences.Count == 0
+            ? "未关联镜头"
+            : string.Join("、", candidate.SourceShotSequences.Select(
+                sequence => sequence.ToString("00")));
+        string imageText = candidate.ReferenceImages.Count == 0
+            ? "无"
+            : string.Join("、", candidate.ReferenceImages.Select(
+                image => image.FileName));
+        string? impact = requestedKind == AgentProposalCardChangeKind.Deleted
+            ? $"删除此项将同时移除 {candidate.ReferenceImages.Count} 张本地参考图片。"
+            : null;
+        return new AgentProposalCardItemViewModel(
+            $"Workbench.Agent.Proposal.Card.ReferenceAsset.{candidate.Id:N}",
+            $"参考设定 {candidate.Sequence:00} · {candidate.Name}",
+            actualKind,
+            new[]
+            {
+                new AgentProposalFieldItemViewModel(
+                    "种类", GetReferenceAssetKindText(candidate.Kind), kindChanged),
+                new AgentProposalFieldItemViewModel(
+                    "名称", candidate.Name, nameChanged),
+                new AgentProposalFieldItemViewModel(
+                    "描述", candidate.Description, descriptionChanged),
+                new AgentProposalFieldItemViewModel(
+                    "关联镜头", sourceText, sourcesChanged),
+                new AgentProposalFieldItemViewModel(
+                    "提示词", candidate.Prompt, promptChanged),
+                new AgentProposalFieldItemViewModel(
+                    "参考图片", imageText, imagesChanged)
+            },
+            impact);
+    }
+
+    private static string GetReferenceAssetKindText(ReferenceAssetKind kind)
+    {
+        return kind switch
+        {
+            ReferenceAssetKind.Character => "角色",
+            ReferenceAssetKind.Outfit => "服装",
+            ReferenceAssetKind.Prop => "道具",
+            ReferenceAssetKind.Location => "地点",
+            ReferenceAssetKind.Vehicle => "载具",
+            ReferenceAssetKind.Creature => "生物",
+            ReferenceAssetKind.Graphic => "图形元素",
+            ReferenceAssetKind.VisualStyle => "视觉风格",
+            _ => "其他"
+        };
     }
 
     private void UpdateWorkspaceRevision(long workspaceRevision)
@@ -3496,18 +4140,37 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
 
         return proposal.Target.Kind switch
         {
-            ProjectAgentTargetKind.Script =>
+            ProjectAgentTargetKind.Script or
+            ProjectAgentTargetKind.ScriptStage =>
                 proposal.ProposedScript is not null &&
                 proposal.ProposedShot is null &&
-                proposal.ProposedReferenceAsset is null,
+                proposal.ProposedReferenceAsset is null &&
+                proposal.ProposedShotStage is null &&
+                proposal.ProposedReferenceAssetStage is null,
             ProjectAgentTargetKind.Shot =>
                 proposal.ProposedScript is null &&
                 proposal.ProposedShot is not null &&
-                proposal.ProposedReferenceAsset is null,
+                proposal.ProposedReferenceAsset is null &&
+                proposal.ProposedShotStage is null &&
+                proposal.ProposedReferenceAssetStage is null,
             ProjectAgentTargetKind.ReferenceAsset =>
                 proposal.ProposedScript is null &&
                 proposal.ProposedShot is null &&
-                proposal.ProposedReferenceAsset is not null,
+                proposal.ProposedReferenceAsset is not null &&
+                proposal.ProposedShotStage is null &&
+                proposal.ProposedReferenceAssetStage is null,
+            ProjectAgentTargetKind.ReferenceAssetStage =>
+                proposal.ProposedScript is null &&
+                proposal.ProposedShot is null &&
+                proposal.ProposedReferenceAsset is null &&
+                proposal.ProposedShotStage is null &&
+                proposal.ProposedReferenceAssetStage is not null,
+            ProjectAgentTargetKind.ShotStage =>
+                proposal.ProposedScript is null &&
+                proposal.ProposedShot is null &&
+                proposal.ProposedReferenceAsset is null &&
+                proposal.ProposedShotStage is not null &&
+                proposal.ProposedReferenceAssetStage is null,
             _ => false
         };
     }
@@ -3524,7 +4187,10 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
 
         return target.Kind switch
         {
-            ProjectAgentTargetKind.Script =>
+            ProjectAgentTargetKind.Script or
+            ProjectAgentTargetKind.ScriptStage or
+            ProjectAgentTargetKind.ReferenceAssetStage or
+            ProjectAgentTargetKind.ShotStage =>
                 target.ShotSequence is null &&
                 target.ReferenceAssetId is null,
             ProjectAgentTargetKind.Shot =>
@@ -3586,7 +4252,6 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
                 string.IsNullOrWhiteSpace(asset.Description) ||
                 string.IsNullOrWhiteSpace(asset.Prompt) ||
                 asset.SourceShotSequences is null ||
-                asset.SourceShotSequences.Count == 0 ||
                 asset.SourceShotSequences.Any(
                     sequence => !shotSequences.Contains(sequence)) ||
                 asset.ReferenceImages is null ||
@@ -3621,24 +4286,23 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
                 workspace.Shots.Count == 0 &&
                 workspace.ReferenceAssets.Count == 0 &&
                 !workspace.IsScriptFrozen &&
-                !workspace.AreShotsFrozen,
+                !workspace.AreReferenceAssetsFrozen,
             ProjectWorkspaceStage.ScriptDraft =>
                 workspace.Script is not null &&
                 workspace.Shots.Count == 0 &&
                 workspace.ReferenceAssets.Count == 0 &&
                 !workspace.IsScriptFrozen &&
-                !workspace.AreShotsFrozen,
+                !workspace.AreReferenceAssetsFrozen,
+            ProjectWorkspaceStage.ReferenceAssetsDraft =>
+                workspace.Script is not null &&
+                workspace.Shots.Count == 0 &&
+                workspace.IsScriptFrozen &&
+                !workspace.AreReferenceAssetsFrozen,
             ProjectWorkspaceStage.ShotDraft =>
                 workspace.Script is not null &&
                 workspace.Shots.Count > 0 &&
-                workspace.ReferenceAssets.Count == 0 &&
                 workspace.IsScriptFrozen &&
-                !workspace.AreShotsFrozen,
-            ProjectWorkspaceStage.ReferenceAssetsReady =>
-                workspace.Script is not null &&
-                workspace.Shots.Count > 0 &&
-                workspace.IsScriptFrozen &&
-                workspace.AreShotsFrozen,
+                workspace.AreReferenceAssetsFrozen,
             _ => false
         };
     }
@@ -3898,13 +4562,13 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
             return false;
         }
 
-        IReadOnlyList<ShotDraftDto>? shots = Stage is
-            ProjectWorkspaceStage.ShotDraft or
-            ProjectWorkspaceStage.ReferenceAssetsReady
+        IReadOnlyList<ShotDraftDto>? shots =
+            Stage == ProjectWorkspaceStage.ShotDraft
                 ? BuildShotDraft()
                 : null;
         IReadOnlyList<ReferenceAssetPromptDto>? referenceAssets =
-            Stage == ProjectWorkspaceStage.ReferenceAssetsReady
+            Stage is ProjectWorkspaceStage.ReferenceAssetsDraft or
+                ProjectWorkspaceStage.ShotDraft
                 ? BuildReferenceAssetDraft()
                 : null;
 
@@ -3916,7 +4580,7 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
             shots,
             referenceAssets,
             IsScriptFrozen,
-            AreShotsFrozen);
+            AreReferenceAssetsFrozen);
         return true;
     }
 
@@ -4199,13 +4863,14 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
         OnPropertyChanged(nameof(IsScriptEditorReadOnly));
         OnPropertyChanged(nameof(AreShotEditorsReadOnly));
         OnPropertyChanged(nameof(AreReferenceAssetEditorsReadOnly));
+        OnPropertyChanged(nameof(AreReferenceAssetMediaEditorsReadOnly));
         OnPropertyChanged(nameof(ShowScriptActions));
         OnPropertyChanged(nameof(ShowShotActions));
         OnPropertyChanged(nameof(ShowReferenceAssetActions));
         OnPropertyChanged(nameof(ShowScriptReopen));
-        OnPropertyChanged(nameof(ShowShotsReopen));
+        OnPropertyChanged(nameof(ShowReferenceAssetsReopen));
         OnPropertyChanged(nameof(CanReopenScript));
-        OnPropertyChanged(nameof(CanReopenShots));
+        OnPropertyChanged(nameof(CanReopenReferenceAssets));
         OnPropertyChanged(nameof(CanGenerateScript));
         OnPropertyChanged(nameof(CanGenerateShots));
         OnPropertyChanged(nameof(CanGenerateReferenceAssets));
@@ -4230,10 +4895,11 @@ public sealed class ProjectWorkbenchViewModel : INotifyPropertyChanged, IDisposa
         }
 
         bool assetsReadOnly = AreReferenceAssetEditorsReadOnly;
+        bool assetMediaReadOnly = AreReferenceAssetMediaEditorsReadOnly;
 
         foreach (ReferenceAssetPromptItemViewModel prompt in ReferenceAssets)
         {
-            prompt.SetReadOnly(assetsReadOnly);
+            prompt.SetReadOnly(assetsReadOnly, assetMediaReadOnly);
         }
     }
 

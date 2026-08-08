@@ -903,7 +903,7 @@ public sealed partial class SettingsWindow : Window
                     ? "新位置已记录"
                     : "存储位置已更新",
                 result.Value.RestartRequired
-                    ? "已记录新的存储位置。应用将在下次启动时复制并校验现有项目与供应商配置；只有校验成功后才会切换。当前进程继续使用原位置，旧目录不会自动删除。"
+                    ? "已记录新的存储位置。应用将在下次启动时复制或继承现有项目与供应商配置，并在校验成功后切换。当前进程继续使用原位置，旧目录不会自动删除。"
                     : "应用数据位置已更新；旧目录仍会保留。",
                 result.Value.RestartRequired
                     ? InfoBarSeverity.Warning
@@ -944,7 +944,7 @@ public sealed partial class SettingsWindow : Window
         };
         content.Children.Add(new TextBlock
         {
-            Text = "应用将在下次启动时把现有项目与供应商配置复制到以下目录，并在切换前校验副本：",
+            Text = "应用将在下次启动时把现有项目与供应商配置复制或继承到以下目录，并在切换前校验数据：",
             TextWrapping = TextWrapping.Wrap
         });
         content.Children.Add(new TextBlock
@@ -957,7 +957,7 @@ public sealed partial class SettingsWindow : Window
         });
         content.Children.Add(new TextBlock
         {
-            Text = "此次确认只记录待迁移位置，不会立即复制数据。当前进程继续使用原目录；下次启动时复制并校验成功后才会切换，旧目录不会自动删除。",
+            Text = "此次确认只记录待迁移位置，不会立即复制或覆盖数据。当前进程继续使用原目录；下次启动时会复制新数据，或在识别到兼容旧数据根时直接继承，并在校验成功后切换，旧目录不会自动删除。",
             TextWrapping = TextWrapping.Wrap
         });
 
@@ -1025,7 +1025,7 @@ public sealed partial class SettingsWindow : Window
         ProjectStoragePendingPathText.Text = pendingPath;
         ProjectStorageNoticeText.Text =
             string.IsNullOrWhiteSpace(snapshot.Notice)
-                ? "项目与工作台会自动保存。选择新父目录并确认后只记录待迁移位置；下次启动才复制、校验并切换。"
+                ? "项目与工作台会自动保存。选择新父目录并确认后只记录待迁移位置；下次启动会复制或继承、校验并切换。"
                 : snapshot.Notice;
         ProjectStorageNoticeText.Visibility = Visibility.Visible;
 
@@ -1035,8 +1035,8 @@ public sealed partial class SettingsWindow : Window
                 : Visibility.Collapsed;
         ProjectStorageRestartRequiredText.Text =
             string.IsNullOrWhiteSpace(snapshot.PendingDataRootPath)
-                ? "新位置已记录。下次启动时会复制并校验数据，成功后才从新位置读取。"
-                : $"已记录新位置 {snapshot.PendingDataRootPath}。下次启动时会复制并校验数据，成功后才从新位置读取。";
+                ? "新位置已记录。下次启动时会复制或继承并校验数据，成功后才从新位置读取。"
+                : $"已记录新位置 {snapshot.PendingDataRootPath}。下次启动时会复制或继承并校验数据，成功后才从新位置读取。";
 
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(
             ProjectStorageStateText,
@@ -1069,7 +1069,7 @@ public sealed partial class SettingsWindow : Window
         {
             ShowStorageFeedback(
                 "需要重启应用",
-                "新位置已记录；下次启动时才会复制并校验，成功后切换。旧目录仍会保留。",
+                "新位置已记录；下次启动时会复制或继承并校验，成功后切换。旧目录仍会保留。",
                 InfoBarSeverity.Warning);
         }
         else if (snapshot.State ==

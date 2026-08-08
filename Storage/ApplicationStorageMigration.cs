@@ -17,7 +17,8 @@ internal sealed record ApplicationStorageMigrationRequest(
     string SourceProjectRootPath,
     string? SourceProviderSettingsPath,
     string TargetDataRootPath,
-    string MigrationId);
+    string MigrationId,
+    bool AdoptExistingTarget);
 
 internal sealed record ApplicationStorageMigrationResult(
     bool IsSuccess,
@@ -156,6 +157,24 @@ internal static class ApplicationStorageMigration
         {
             if (targetExists)
             {
+                if (request.AdoptExistingTarget)
+                {
+                    ApplicationStorageMigrationResult adoption =
+                        await ValidateExistingTargetAsync(
+                            targetRoot,
+                            targetPhysicalRoot,
+                            cancellationToken).ConfigureAwait(false);
+
+                    if (adoption.IsSuccess)
+                    {
+                        TryDeleteOwnedStagingRoot(
+                            targetRoot,
+                            request.MigrationId);
+                    }
+
+                    return adoption;
+                }
+
                 if (!IsOwnedRoot(
                         targetRoot,
                         request.MigrationId,
@@ -188,6 +207,13 @@ internal static class ApplicationStorageMigration
                 }
 
                 return recovery;
+            }
+
+            if (request.AdoptExistingTarget)
+            {
+                return Failure(
+                    StorageLocationErrorCode.TargetUnavailable,
+                    "待继承的应用数据目录已不存在，应用不会猜测或创建空目录。");
             }
 
             if (stagingExists &&
@@ -538,6 +564,107 @@ internal static class ApplicationStorageMigration
             cancellationToken).ConfigureAwait(false);
     }
 
+    internal static async Task<ApplicationStorageMigrationResult>
+        ValidateExistingTargetAsync(
+            string targetRoot,
+            string expectedTargetPhysicalRoot,
+            CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (!IsCompatibleRoot(
+                    targetRoot,
+                    targetRoot,
+                    expectedTargetPhysicalRoot,
+                    out StorageDirectoryIdentity? targetIdentity) ||
+                targetIdentity is null)
+            {
+                return Failure(
+                    StorageLocationErrorCode.TargetConflict,
+                    "目标目录不是可识别的 AIPromptManager 数据目录，应用不会合并或覆盖其中的数据。");
+            }
+
+            await ValidateExistingTargetContentsAsync(
+                    targetRoot,
+                    cancellationToken).ConfigureAwait(false);
+
+            if (!IsCompatibleRoot(
+                    targetRoot,
+                    targetRoot,
+                    expectedTargetPhysicalRoot,
+                    out StorageDirectoryIdentity? finalTargetIdentity) ||
+                finalTargetIdentity is null)
+            {
+                return Failure(
+                    StorageLocationErrorCode.TargetConflict,
+                    "目标目录在校验期间发生变化，应用不会合并或覆盖其中的数据。");
+            }
+
+            return new ApplicationStorageMigrationResult(
+                IsSuccess: true,
+                ErrorCode: null,
+                Notice: "已识别现有应用数据目录，应用将在重启后继承其中的数据。");
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (ProjectStorageException)
+        {
+            return Failure(
+                StorageLocationErrorCode.TargetConflict,
+                "目标目录中的项目数据无法通过只读校验，应用不会合并或覆盖其中的数据。");
+        }
+        catch (InvalidDataException)
+        {
+            return Failure(
+                StorageLocationErrorCode.TargetConflict,
+                "目标目录的结构或清单无效，应用不会合并或覆盖其中的数据。");
+        }
+        catch (Exception exception) when (IsStorageException(exception))
+        {
+            return Failure(
+                StorageLocationErrorCode.TargetConflict,
+                "目标目录中的供应商配置无法安全读取，应用不会合并或覆盖其中的数据。");
+        }
+    }
+
+    private static async Task ValidateExistingTargetContentsAsync(
+        string targetRoot,
+        CancellationToken cancellationToken)
+    {
+        _ = await BuildTargetFingerprintAsync(
+                targetRoot,
+                cancellationToken).ConfigureAwait(false);
+
+        string targetProjectRoot = Path.Combine(
+            targetRoot,
+            ProjectDirectoryName);
+        ProjectJsonStore projectStore = ProjectJsonStore.Create(
+            new ProjectStorageInfo(
+                targetProjectRoot,
+                ProjectStorageLocationKind.Custom,
+                IsAvailable: true,
+                Notice: null));
+
+        await projectStore.ValidateReadOnlyAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        string providerPath = Path.Combine(
+            targetRoot,
+            ProvidersDirectoryName,
+            ProviderSettingsFileName);
+        ProviderStorageLoadResult providerValidation =
+            await DpapiProviderSettingsStore.Create(providerPath)
+                .ValidateReadOnlyAsync(cancellationToken)
+                .ConfigureAwait(false);
+
+        if (!providerValidation.IsSuccess)
+        {
+            throw new InvalidDataException(
+                "The provider settings could not be read.");
+        }
+    }
     private static async Task<ApplicationStorageMigrationResult>
         ValidateTargetAsync(
             string targetRoot,
@@ -1083,6 +1210,46 @@ internal static class ApplicationStorageMigration
         string expectedTargetPhysicalRoot,
         out StorageDirectoryIdentity? rootIdentity)
     {
+        if (!IsCompatibleRoot(
+                rootPath,
+                expectedTargetRoot,
+                expectedTargetPhysicalRoot,
+                out rootIdentity) ||
+            rootIdentity is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            string manifestPath = Path.Combine(
+                rootPath,
+                StorageManifestFileName);
+            ApplicationStorageManifest? manifest =
+                JsonSerializer.Deserialize<ApplicationStorageManifest>(
+                    File.ReadAllBytes(manifestPath),
+                    ManifestJsonOptions);
+            return manifest is not null &&
+                string.Equals(
+                    manifest.MigrationId,
+                    migrationId,
+                    StringComparison.Ordinal);
+        }
+        catch (Exception exception) when (
+            IsStorageException(exception) ||
+            exception is JsonException)
+        {
+            rootIdentity = null;
+            return false;
+        }
+    }
+
+    private static bool IsCompatibleRoot(
+        string rootPath,
+        string expectedTargetRoot,
+        string expectedTargetPhysicalRoot,
+        out StorageDirectoryIdentity? rootIdentity)
+    {
         rootIdentity = null;
 
         try
@@ -1114,16 +1281,16 @@ internal static class ApplicationStorageMigration
 
             if (manifest is null ||
                 manifest.SchemaVersion != ManifestSchemaVersion ||
-                !string.Equals(
-                    manifest.MigrationId,
-                    migrationId,
-                    StringComparison.Ordinal) ||
+                !Guid.TryParseExact(manifest.MigrationId, "N", out _) ||
                 !string.Equals(
                     NormalizePath(manifest.TargetDataRootPath),
                     NormalizePath(expectedTargetRoot),
                     StringComparison.OrdinalIgnoreCase) ||
                 !WindowsStoragePath.PhysicalPathsEqual(
                     manifest.TargetPhysicalPath,
+                    expectedTargetPhysicalRoot) ||
+                !WindowsStoragePath.PhysicalPathsEqual(
+                    actualIdentity.PhysicalPath,
                     expectedTargetPhysicalRoot) ||
                 manifest.RootVolumeSerialNumber !=
                     actualIdentity.VolumeSerialNumber ||
@@ -1143,7 +1310,6 @@ internal static class ApplicationStorageMigration
             return false;
         }
     }
-
     private static bool TryDeleteOwnedStagingRoot(
         string targetRootPath,
         string migrationId)

@@ -672,7 +672,7 @@
                 ZoomMode="Enabled">
                 <Grid
                     x:Name="WorkflowStack"
-                    MinWidth="1604"
+                    MinWidth="2064"
                     Margin="28,24,28,132"
                     HorizontalAlignment="Left"
                     VerticalAlignment="Top"
@@ -680,9 +680,9 @@
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="440" />
                         <ColumnDefinition Width="152" />
-                        <ColumnDefinition Width="420" />
+                        <ColumnDefinition Width="760" />
                         <ColumnDefinition Width="152" />
-                        <ColumnDefinition Width="440" />
+                        <ColumnDefinition Width="560" />
                     </Grid.ColumnDefinitions>
 
                     <Grid
@@ -704,6 +704,7 @@
                                 Margin="0,0,132,10"
                                 Spacing="3">
                                 <TextBlock
+                                    x:Name="ScriptStageTitleText"
                                     Style="{StaticResource WorkbenchStageTitleStyle}"
                                     Text="剧本" />
                                 <TextBlock
@@ -713,6 +714,8 @@
                             </StackPanel>
                             <Button
                                 x:Name="ScriptReopenButton"
+                                TabIndex="100"
+                                Margin="0,0,126,0"
                                 HorizontalAlignment="Right"
                                 VerticalAlignment="Top"
                                 AutomationProperties.AutomationId="Workbench.Script.Reopen"
@@ -720,6 +723,16 @@
                                 Click="ScriptReopenButton_Click"
                                 Content="重新编辑剧本"
                                 IsEnabled="{x:Bind ViewModel.CanReopenScript, Mode=OneWay}"
+                                Style="{StaticResource WorkbenchSecondaryButtonStyle}" />
+                            <Button
+                                x:Name="SelectScriptStageButton"
+                                TabIndex="101"
+                                HorizontalAlignment="Right"
+                                VerticalAlignment="Top"
+                                AutomationProperties.AutomationId="Workbench.Script.SelectStage"
+                                AutomationProperties.Name="选择整个剧本阶段供 Agent 修订"
+                                Click="SelectScriptStageButton_Click"
+                                Content="选择整个阶段"
                                 Style="{StaticResource WorkbenchSecondaryButtonStyle}" />
                             <Border Style="{StaticResource WorkbenchStageScanLineStyle}" />
                         </Grid>
@@ -730,6 +743,7 @@
                             Margin="0,30,0,24"
                             AutomationProperties.AccessibilityView="Raw">
                             <Rectangle
+                                x:Name="ScriptStageSelectionOutline"
                                 Margin="-12"
                                 AutomationProperties.AccessibilityView="Raw"
                                 IsHitTestVisible="False"
@@ -763,6 +777,7 @@
                                         Text="完善标题、时长和正文；需要 Agent 修订时先选择此卡。" />
                                     <Button
                                         x:Name="ScriptSelectButton"
+                                        TabIndex="102"
                                         Grid.Column="1"
                                         AutomationProperties.AutomationId="Workbench.Script.Select"
                                         AutomationProperties.Name="选择剧本卡供 Agent 修订"
@@ -782,6 +797,7 @@
                                         Text="标题" />
                                     <TextBox
                                         x:Name="ScriptTitleTextBox"
+                                        TabIndex="103"
                                         AutomationProperties.AutomationId="Workbench.Script.Editor.Title"
                                         AutomationProperties.Name="剧本标题"
                                         IsReadOnly="{x:Bind ViewModel.IsScriptEditorReadOnly, Mode=OneWay}"
@@ -793,6 +809,7 @@
                                         Text="时长（秒）" />
                                     <TextBox
                                         x:Name="ScriptDurationTextBox"
+                                        TabIndex="104"
                                         AutomationProperties.AutomationId="Workbench.Script.Editor.Duration"
                                         AutomationProperties.Name="剧本时长（秒）"
                                         AutomationProperties.HelpText="请输入 1 到 600 的整数秒数"
@@ -817,6 +834,7 @@
                                     Text="剧本正文" />
                                 <TextBox
                                     x:Name="ScriptContentTextBox"
+                                    TabIndex="105"
                                     MinHeight="240"
                                     AutomationProperties.AutomationId="Workbench.Script.Editor.Content"
                                     AutomationProperties.Name="剧本正文编辑器"
@@ -836,6 +854,7 @@
                             Margin="0,0,0,14">
                             <Button
                                 x:Name="ConfirmScriptButton"
+                                TabIndex="106"
                                 Width="440"
                                 HorizontalAlignment="Left"
                                 HorizontalContentAlignment="Center"
@@ -843,204 +862,19 @@
                                 AutomationProperties.Name="{x:Bind ViewModel.ConfirmScriptText, Mode=OneWay}"
                                 Click="ConfirmScriptButton_Click"
                                 Content="{x:Bind ViewModel.ConfirmScriptText, Mode=OneWay}"
-                                IsEnabled="{x:Bind ViewModel.CanGenerateShots, Mode=OneWay}"
+                                IsEnabled="{x:Bind ViewModel.CanGenerateReferenceAssets, Mode=OneWay}"
                                 Style="{StaticResource WorkbenchPrimaryButtonStyle}" />
                         </StackPanel>
                     </Grid>
 
                     <Border
-                        x:Name="ScriptToShotsStageConnector"
+                        x:Name="ScriptToReferenceAssetsStageConnector"
                         Grid.Column="1"
                         Margin="0,88,0,0"
                         VerticalAlignment="Top"
                         AutomationProperties.AccessibilityView="Content"
-                        AutomationProperties.AutomationId="Workbench.StageConnector.ScriptToShots"
-                        AutomationProperties.Name="剧本到分镜：生成分镜"
-                        Background="Transparent"
-                        IsHitTestVisible="False"
-                        Canvas.ZIndex="2">
-                        <StackPanel
-                            HorizontalAlignment="Center"
-                            Spacing="8">
-                            <FontIcon
-                                AutomationProperties.AccessibilityView="Raw"
-                                FontSize="28"
-                                FontWeight="Normal"
-                                Foreground="{ThemeResource AppSelectionStrokeBrush}"
-                                Glyph="&#xE72A;"
-                                Opacity="0.78" />
-                            <TextBlock
-                                AutomationProperties.AccessibilityView="Raw"
-                                FontSize="11"
-                                FontWeight="SemiBold"
-                                Foreground="{ThemeResource AppSelectionStrokeBrush}"
-                                Opacity="0.8"
-                                Text="生成分镜"
-                                TextAlignment="Center"
-                                TextWrapping="NoWrap" />
-                        </StackPanel>
-                    </Border>
-
-                    <Grid
-                        x:Name="ShotsStage"
-                        Grid.Column="2"
-                        Width="420"
-                        HorizontalAlignment="Left"
-                        Canvas.ZIndex="2">
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                        </Grid.RowDefinitions>
-
-                        <Grid
-                            x:Name="ShotsStageHeader"
-                            Style="{StaticResource WorkbenchStageHeaderStyle}">
-                            <StackPanel
-                                Margin="0,0,132,10"
-                                Spacing="3">
-                                <TextBlock
-                                    Style="{StaticResource WorkbenchStageTitleStyle}"
-                                    Text="分镜" />
-                                <TextBlock
-                                    MaxLines="2"
-                                    Style="{StaticResource WorkbenchHintStyle}"
-                                    Text="{x:Bind ViewModel.ShotsStatusText, Mode=OneWay}" />
-                            </StackPanel>
-                            <Button
-                                x:Name="ShotsReopenButton"
-                                HorizontalAlignment="Right"
-                                VerticalAlignment="Top"
-                                AutomationProperties.AutomationId="Workbench.Shots.Reopen"
-                                AutomationProperties.Name="重新编辑分镜"
-                                Click="ShotsReopenButton_Click"
-                                Content="重新编辑分镜"
-                                IsEnabled="{x:Bind ViewModel.CanReopenShots, Mode=OneWay}"
-                                Style="{StaticResource WorkbenchSecondaryButtonStyle}" />
-                            <Border Style="{StaticResource WorkbenchStageScanLineStyle}" />
-                        </Grid>
-
-                        <Grid
-                            x:Name="ShotCardsGroup"
-                            Grid.Row="1"
-                            Margin="0,30,0,24"
-                            AutomationProperties.AccessibilityView="Raw">
-                            <Rectangle
-                                Margin="-12"
-                                AutomationProperties.AccessibilityView="Raw"
-                                IsHitTestVisible="False"
-                                Opacity="0.72"
-                                RadiusX="16"
-                                RadiusY="16"
-                                Stroke="{ThemeResource CanvasStageGroupStrokeBrush}"
-                                StrokeDashArray="4,4"
-                                StrokeThickness="1" />
-                            <ItemsControl
-                                x:Name="ShotLanesItemsControl"
-                                AutomationProperties.AutomationId="Workbench.ShotLanes.List"
-                            AutomationProperties.Name="分镜卡列表"
-                            ItemsSource="{x:Bind ViewModel.ShotLanes, Mode=OneWay}">
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate x:DataType="presentation:ShotLaneItemViewModel">
-                                    <Border
-                                        x:Name="ShotLaneCard"
-                                        Width="420"
-                                        Margin="0,0,0,32"
-                                        Padding="18"
-                                        AutomationProperties.AutomationId="{x:Bind Shot.CardAutomationId}"
-                                        AutomationProperties.Name="{x:Bind Shot.CardTitle}"
-                                        AutomationProperties.HelpText="点击卡片或按 Enter、Space 选择为 Agent 当前上下文"
-                                        KeyDown="WorkflowCard_KeyDown"
-                                        Loaded="ShotCard_Loaded"
-                                        Style="{StaticResource WorkbenchSelectableCardStyle}"
-                                        Tapped="ShotCard_Tapped"
-                                        Unloaded="WorkflowNode_Unloaded">
-                                        <StackPanel Spacing="12">
-                                            <Grid ColumnSpacing="10">
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="*" />
-                                                    <ColumnDefinition Width="Auto" />
-                                                </Grid.ColumnDefinitions>
-                                                <TextBlock
-                                                    VerticalAlignment="Center"
-                                                    FontSize="17"
-                                                    FontWeight="SemiBold"
-                                                    Foreground="{ThemeResource PrimaryBrush}"
-                                                    Text="{x:Bind Shot.CardTitle}" />
-                                                <Button
-                                                    Grid.Column="1"
-                                                    AutomationProperties.AutomationId="{x:Bind Shot.SelectAutomationId}"
-                                                    AutomationProperties.Name="选择此镜头供 Agent 修订"
-                                                    Click="ShotSelectButton_Click"
-                                                    Content="选择"
-                                                    Style="{StaticResource WorkbenchSecondaryButtonStyle}" />
-                                            </Grid>
-                                            <TextBox
-                                                AutomationProperties.AutomationId="{x:Bind Shot.TimeRangeAutomationId}"
-                                                AutomationProperties.Name="镜头时间范围"
-                                                AutomationProperties.HelpText="使用 0-3.5s 格式，所有镜头必须连续覆盖剧本总时长"
-                                                Header="时间范围"
-                                                IsReadOnly="{x:Bind Shot.IsReadOnly, Mode=OneWay}"
-                                                PlaceholderText="例如：0-3.5s"
-                                                Text="{x:Bind Shot.TimeRange, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                                            <TextBox
-                                                MinHeight="76"
-                                                AutomationProperties.AutomationId="{x:Bind Shot.DescriptionAutomationId}"
-                                                AutomationProperties.Name="镜头描述"
-                                                Header="画面描述"
-                                                IsReadOnly="{x:Bind Shot.IsReadOnly, Mode=OneWay}"
-                                                Style="{StaticResource WorkbenchEditorStyle}"
-                                                Text="{x:Bind Shot.Description, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                                            <TextBox
-                                                MinHeight="96"
-                                                AutomationProperties.AutomationId="{x:Bind Shot.PromptAutomationId}"
-                                                AutomationProperties.Name="镜头生成提示词"
-                                                Header="镜头提示词"
-                                                IsReadOnly="{x:Bind Shot.IsReadOnly, Mode=OneWay}"
-                                                Style="{StaticResource WorkbenchEditorStyle}"
-                                                Text="{x:Bind Shot.Prompt, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                                            <Border
-                                                Padding="0,12,0,0"
-                                                BorderBrush="{ThemeResource StrokeBrush}"
-                                                BorderThickness="0,1,0,0">
-                                                <TextBlock
-                                                    AutomationProperties.AutomationId="{x:Bind ReferenceAssetsAutomationId}"
-                                                    AutomationProperties.Name="{x:Bind ReferenceAssetsText, Mode=OneWay}"
-                                                    FontSize="12"
-                                                    Foreground="{ThemeResource SecondaryBrush}"
-                                                    Text="{x:Bind ReferenceAssetsText, Mode=OneWay}"
-                                                    TextWrapping="Wrap" />
-                                            </Border>
-                                        </StackPanel>
-                                    </Border>
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-                        </Grid>
-
-                        <Button
-                            x:Name="ConfirmShotsButton"
-                            Grid.Row="2"
-                            Width="420"
-                            Margin="0,0,0,14"
-                            HorizontalAlignment="Left"
-                            HorizontalContentAlignment="Center"
-                            AutomationProperties.AutomationId="Workbench.ReferenceAssets.Generate"
-                            AutomationProperties.Name="确认分镜并生成参考设定"
-                            Click="ConfirmShotsButton_Click"
-                            Content="确认分镜并生成参考设定"
-                            IsEnabled="{x:Bind ViewModel.CanGenerateReferenceAssets, Mode=OneWay}"
-                            Style="{StaticResource WorkbenchPrimaryButtonStyle}" />
-                    </Grid>
-
-                    <Border
-                        x:Name="ShotsToReferenceAssetsStageConnector"
-                        Grid.Column="3"
-                        Margin="0,88,0,0"
-                        VerticalAlignment="Top"
-                        AutomationProperties.AccessibilityView="Content"
-                        AutomationProperties.AutomationId="Workbench.StageConnector.ShotsToReferenceAssets"
-                        AutomationProperties.Name="分镜到参考设定：生成参考设定"
+                        AutomationProperties.AutomationId="Workbench.StageConnector.ScriptToReferenceAssets"
+                        AutomationProperties.Name="剧本到参考设定：生成参考设定"
                         Background="Transparent"
                         IsHitTestVisible="False"
                         Canvas.ZIndex="2">
@@ -1067,12 +901,192 @@
                     </Border>
 
                     <Grid
-                        x:Name="ReferenceAssetsStage"
+                        x:Name="ShotsStage"
                         Grid.Column="4"
-                        Width="440"
+                        Width="560"
                         HorizontalAlignment="Left"
                         Canvas.ZIndex="2">
                         <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <Grid
+                            x:Name="ShotsStageHeader"
+                            Style="{StaticResource WorkbenchStageHeaderStyle}">
+                            <StackPanel
+                                Margin="0,0,132,10"
+                                Spacing="3">
+                                <TextBlock
+                                    x:Name="ShotsStageTitleText"
+                                    Style="{StaticResource WorkbenchStageTitleStyle}"
+                                    Text="分镜" />
+                                <TextBlock
+                                    MaxLines="2"
+                                    Style="{StaticResource WorkbenchHintStyle}"
+                                    Text="{x:Bind ViewModel.ShotsStatusText, Mode=OneWay}" />
+                            </StackPanel>
+                            <Button
+                                x:Name="SelectShotsStageButton"
+                                TabIndex="300"
+                                Margin="0,0,0,0"
+                                HorizontalAlignment="Right"
+                                VerticalAlignment="Top"
+                                AutomationProperties.AutomationId="Workbench.Shots.SelectStage"
+                                AutomationProperties.Name="选择整个分镜阶段供 Agent 修订"
+                                Click="SelectShotsStageButton_Click"
+                                Content="选择整个阶段"
+                                Style="{StaticResource WorkbenchSecondaryButtonStyle}" />
+                            <Border Style="{StaticResource WorkbenchStageScanLineStyle}" />
+                        </Grid>
+
+                        <Grid
+                            x:Name="ShotCardsGroup"
+                            Grid.Row="1"
+                            Margin="0,30,0,24"
+                            AutomationProperties.AccessibilityView="Raw">
+                            <Rectangle
+                                x:Name="ShotsStageSelectionOutline"
+                                Margin="-12"
+                                AutomationProperties.AccessibilityView="Raw"
+                                IsHitTestVisible="False"
+                                Opacity="0.72"
+                                RadiusX="16"
+                                RadiusY="16"
+                                Stroke="{ThemeResource CanvasStageGroupStrokeBrush}"
+                                StrokeDashArray="4,4"
+                                StrokeThickness="1" />
+                            <ItemsControl
+                                x:Name="ShotLanesItemsControl"
+                                AutomationProperties.AutomationId="Workbench.ShotLanes.List"
+                            AutomationProperties.Name="分镜卡列表"
+                            ItemsSource="{x:Bind ViewModel.ShotLanes, Mode=OneWay}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="presentation:ShotLaneItemViewModel">
+                                    <Border
+                                        x:Name="ShotLaneCard"
+                                        Width="560"
+                                        Margin="0,0,0,32"
+                                        Padding="18"
+                                        AutomationProperties.AutomationId="{x:Bind Shot.CardAutomationId}"
+                                        AutomationProperties.Name="{x:Bind Shot.CardTitle}"
+                                        AutomationProperties.HelpText="点击卡片或按 Enter、Space 选择为 Agent 当前上下文"
+                                        KeyDown="WorkflowCard_KeyDown"
+                                        Loaded="ShotCard_Loaded"
+                                        Style="{StaticResource WorkbenchSelectableCardStyle}"
+                                        Tapped="ShotCard_Tapped"
+                                        Unloaded="WorkflowNode_Unloaded">
+                                        <StackPanel Spacing="12">
+                                            <Grid ColumnSpacing="10">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock
+                                                    VerticalAlignment="Center"
+                                                    FontSize="17"
+                                                    FontWeight="SemiBold"
+                                                    Foreground="{ThemeResource PrimaryBrush}"
+                                                    Text="{x:Bind Shot.CardTitle}" />
+                                                <Button
+                                                    Grid.Column="1"
+                                                    TabIndex="301"
+                                                    AutomationProperties.AutomationId="{x:Bind Shot.SelectAutomationId}"
+                                                    AutomationProperties.Name="选择此镜头供 Agent 修订"
+                                                    Click="ShotSelectButton_Click"
+                                                    Content="选择"
+                                                    Style="{StaticResource WorkbenchSecondaryButtonStyle}" />
+                                            </Grid>
+                                            <TextBox
+                                                TabIndex="302"
+                                                AutomationProperties.AutomationId="{x:Bind Shot.TimeRangeAutomationId}"
+                                                AutomationProperties.Name="镜头时间范围"
+                                                AutomationProperties.HelpText="使用 0-3.5s 格式，所有镜头必须连续覆盖剧本总时长"
+                                                Header="时间范围"
+                                                IsReadOnly="{x:Bind Shot.IsReadOnly, Mode=OneWay}"
+                                                PlaceholderText="例如：0-3.5s"
+                                                Text="{x:Bind Shot.TimeRange, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                            <TextBox
+                                                TabIndex="303"
+                                                MinHeight="76"
+                                                AutomationProperties.AutomationId="{x:Bind Shot.DescriptionAutomationId}"
+                                                AutomationProperties.Name="镜头描述"
+                                                Header="画面描述"
+                                                IsReadOnly="{x:Bind Shot.IsReadOnly, Mode=OneWay}"
+                                                Style="{StaticResource WorkbenchEditorStyle}"
+                                                Text="{x:Bind Shot.Description, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                            <TextBox
+                                                TabIndex="304"
+                                                MinHeight="96"
+                                                AutomationProperties.AutomationId="{x:Bind Shot.PromptAutomationId}"
+                                                AutomationProperties.Name="镜头生成提示词"
+                                                Header="镜头提示词"
+                                                IsReadOnly="{x:Bind Shot.IsReadOnly, Mode=OneWay}"
+                                                Style="{StaticResource WorkbenchEditorStyle}"
+                                                Text="{x:Bind Shot.Prompt, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                            <Border
+                                                Padding="0,12,0,0"
+                                                BorderBrush="{ThemeResource StrokeBrush}"
+                                                BorderThickness="0,1,0,0">
+                                                <TextBlock
+                                                    AutomationProperties.AutomationId="{x:Bind ReferenceAssetsAutomationId}"
+                                                    AutomationProperties.Name="{x:Bind ReferenceAssetsText, Mode=OneWay}"
+                                                    FontSize="12"
+                                                    Foreground="{ThemeResource SecondaryBrush}"
+                                                    Text="{x:Bind ReferenceAssetsText, Mode=OneWay}"
+                                                    TextWrapping="Wrap" />
+                                            </Border>
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </Grid>
+
+                    </Grid>
+
+                    <Border
+                        x:Name="ReferenceAssetsToShotsStageConnector"
+                        Grid.Column="3"
+                        Margin="0,88,0,0"
+                        VerticalAlignment="Top"
+                        AutomationProperties.AccessibilityView="Content"
+                        AutomationProperties.AutomationId="Workbench.StageConnector.ReferenceAssetsToShots"
+                        AutomationProperties.Name="参考设定到分镜：生成分镜"
+                        Background="Transparent"
+                        IsHitTestVisible="False"
+                        Canvas.ZIndex="2">
+                        <StackPanel
+                            HorizontalAlignment="Center"
+                            Spacing="8">
+                            <FontIcon
+                                AutomationProperties.AccessibilityView="Raw"
+                                FontSize="28"
+                                FontWeight="Normal"
+                                Foreground="{ThemeResource AppSelectionStrokeBrush}"
+                                Glyph="&#xE72A;"
+                                Opacity="0.78" />
+                            <TextBlock
+                                AutomationProperties.AccessibilityView="Raw"
+                                FontSize="11"
+                                FontWeight="SemiBold"
+                                Foreground="{ThemeResource AppSelectionStrokeBrush}"
+                                Opacity="0.8"
+                                Text="生成分镜"
+                                TextAlignment="Center"
+                                TextWrapping="NoWrap" />
+                        </StackPanel>
+                    </Border>
+
+                    <Grid
+                        x:Name="ReferenceAssetsStage"
+                        Grid.Column="2"
+                        Width="760"
+                        HorizontalAlignment="Left"
+                        Canvas.ZIndex="2">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
@@ -1081,9 +1095,10 @@
                             x:Name="ReferenceAssetsStageHeader"
                             Style="{StaticResource WorkbenchStageHeaderStyle}">
                             <StackPanel
-                                Margin="0,0,0,10"
+                                Margin="0,0,180,10"
                                 Spacing="3">
                                 <TextBlock
+                                    x:Name="ReferenceAssetsStageTitleText"
                                     Style="{StaticResource WorkbenchStageTitleStyle}"
                                     Text="参考设定" />
                                 <TextBlock
@@ -1091,6 +1106,28 @@
                                     Style="{StaticResource WorkbenchHintStyle}"
                                     Text="{x:Bind ViewModel.ReferenceAssetsStatusText, Mode=OneWay}" />
                             </StackPanel>
+                            <Button
+                                x:Name="ReferenceAssetsReopenButton"
+                                TabIndex="200"
+                                Margin="0,0,138,0"
+                                HorizontalAlignment="Right"
+                                VerticalAlignment="Top"
+                                AutomationProperties.AutomationId="Workbench.ReferenceAssets.Reopen"
+                                AutomationProperties.Name="重新编辑参考设定"
+                                Click="ReferenceAssetsReopenButton_Click"
+                                Content="重新编辑"
+                                IsEnabled="{x:Bind ViewModel.CanReopenReferenceAssets, Mode=OneWay}"
+                                Style="{StaticResource WorkbenchSecondaryButtonStyle}" />
+                            <Button
+                                x:Name="SelectReferenceAssetsStageButton"
+                                TabIndex="201"
+                                HorizontalAlignment="Right"
+                                VerticalAlignment="Top"
+                                AutomationProperties.AutomationId="Workbench.ReferenceAssets.SelectStage"
+                                AutomationProperties.Name="选择整个参考设定阶段供 Agent 修订"
+                                Click="SelectReferenceAssetsStageButton_Click"
+                                Content="选择整个阶段"
+                                Style="{StaticResource WorkbenchSecondaryButtonStyle}" />
                             <Border Style="{StaticResource WorkbenchStageScanLineStyle}" />
                         </Grid>
 
@@ -1100,6 +1137,7 @@
                             Margin="0,30,0,24"
                             AutomationProperties.AccessibilityView="Raw">
                             <Rectangle
+                                x:Name="ReferenceAssetsStageSelectionOutline"
                                 Margin="-12"
                                 AutomationProperties.AccessibilityView="Raw"
                                 IsHitTestVisible="False"
@@ -1125,7 +1163,7 @@
                                     Text="没有需要单独设定的参考图" />
                                 <TextBlock
                                     Style="{StaticResource WorkbenchHintStyle}"
-                                    Text="0 项是合法完成结果；当前分镜仍会保留在工作台中。" />
+                                    Text="0 项是合法结果；仍可确认此阶段并继续生成分镜。" />
                             </StackPanel>
                         </Border>
 
@@ -1137,7 +1175,7 @@
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate x:DataType="presentation:ReferenceAssetPromptItemViewModel">
                                     <Border
-                                        Width="440"
+                                        Width="760"
                                         Margin="0,0,0,32"
                                         Padding="20"
                                         AutomationProperties.AutomationId="{x:Bind CardAutomationId}"
@@ -1148,163 +1186,227 @@
                                         Style="{StaticResource WorkbenchReferenceAssetCardStyle}"
                                         Tapped="ReferenceAssetCard_Tapped"
                                         Unloaded="WorkflowNode_Unloaded">
-                                        <StackPanel Spacing="12">
-                                            <Grid ColumnSpacing="10">
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="*" />
-                                                    <ColumnDefinition Width="Auto" />
-                                                </Grid.ColumnDefinitions>
-                                                <StackPanel Spacing="2">
-                                                    <TextBlock
-                                                        FontSize="17"
-                                                        FontWeight="SemiBold"
-                                                        Foreground="{ThemeResource PrimaryBrush}"
-                                                        Text="{x:Bind CardTitle}" />
-                                                    <TextBlock
-                                                        AutomationProperties.AutomationId="{x:Bind SourceShotsAutomationId}"
-                                                        AutomationProperties.Name="{x:Bind SourceShotsText}"
-                                                        Style="{StaticResource WorkbenchHintStyle}"
-                                                        Text="{x:Bind SourceShotsText}" />
-                                                </StackPanel>
-                                                <StackPanel
-                                                    Grid.Column="1"
-                                                    HorizontalAlignment="Right"
-                                                    Spacing="8">
-                                                    <Button
-                                                        AutomationProperties.AutomationId="{x:Bind SelectAutomationId}"
-                                                        AutomationProperties.Name="选择此参考设定供 Agent 修订"
-                                                        Click="ReferenceAssetSelectButton_Click"
-                                                        Content="选择"
-                                                        Style="{StaticResource WorkbenchSecondaryButtonStyle}" />
-                                                    <Border
-                                                        Padding="8,3"
-                                                        Background="{ThemeResource AppSubtleFillBrush}"
-                                                        CornerRadius="{StaticResource AppCornerRadiusPill}">
-                                                        <TextBlock
-                                                            FontSize="11"
-                                                            Foreground="{ThemeResource SecondaryBrush}"
-                                                            Text="{x:Bind ImagesCountText, Mode=OneWay}" />
-                                                    </Border>
-                                                </StackPanel>
-                                            </Grid>
-                                            <ComboBox
-                                                AutomationProperties.AutomationId="{x:Bind KindAutomationId}"
-                                                AutomationProperties.Name="参考设定种类"
-                                                Header="种类"
-                                                IsEnabled="{x:Bind IsEditable, Mode=OneWay}"
-                                                ItemsSource="{x:Bind KindOptions}"
-                                                SelectedIndex="{x:Bind SelectedKindIndex, Mode=TwoWay}" />
-                                            <TextBox
-                                                AutomationProperties.AutomationId="{x:Bind NameAutomationId}"
-                                                AutomationProperties.Name="参考设定名称"
-                                                Header="名称"
-                                                IsReadOnly="{x:Bind IsReadOnly, Mode=OneWay}"
-                                                Text="{x:Bind Name, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                                            <TextBox
-                                                MinHeight="82"
-                                                AutomationProperties.AutomationId="{x:Bind DescriptionAutomationId}"
-                                                AutomationProperties.Name="参考设定描述"
-                                                Header="描述"
-                                                IsReadOnly="{x:Bind IsReadOnly, Mode=OneWay}"
-                                                Style="{StaticResource WorkbenchEditorStyle}"
-                                                Text="{x:Bind Description, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                                            <TextBox
-                                                MinHeight="132"
-                                                AutomationProperties.AutomationId="{x:Bind PromptAutomationId}"
-                                                AutomationProperties.Name="参考设定提示词"
-                                                Header="提示词"
-                                                IsReadOnly="{x:Bind IsReadOnly, Mode=OneWay}"
-                                                ScrollViewer.VerticalScrollBarVisibility="Auto"
-                                                Style="{StaticResource WorkbenchEditorStyle}"
-                                                Text="{x:Bind Prompt, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                                            <StackPanel Spacing="9">
+                                        <Grid ColumnSpacing="18">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="350" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+
+                                            <StackPanel Spacing="12">
                                                 <Grid ColumnSpacing="10">
                                                     <Grid.ColumnDefinitions>
                                                         <ColumnDefinition Width="*" />
                                                         <ColumnDefinition Width="Auto" />
                                                     </Grid.ColumnDefinitions>
-                                                    <TextBlock
-                                                        VerticalAlignment="Center"
-                                                        Style="{StaticResource WorkbenchFieldLabelStyle}"
-                                                        Text="参考图片" />
+                                                    <StackPanel Spacing="2">
+                                                        <TextBlock
+                                                            FontSize="17"
+                                                            FontWeight="SemiBold"
+                                                            Foreground="{ThemeResource PrimaryBrush}"
+                                                            Text="{x:Bind CardTitle}" />
+                                                        <TextBlock
+                                                            AutomationProperties.AutomationId="{x:Bind SourceShotsAutomationId}"
+                                                            AutomationProperties.Name="{x:Bind SourceShotsText}"
+                                                            Style="{StaticResource WorkbenchHintStyle}"
+                                                            Text="{x:Bind SourceShotsText}" />
+                                                    </StackPanel>
                                                     <Button
                                                         Grid.Column="1"
-                                                        AutomationProperties.AutomationId="{x:Bind ImagesAddAutomationId}"
-                                                        AutomationProperties.Name="添加参考图片"
-                                                        Click="AddReferenceImagesButton_Click"
-                                                        Content="添加图片"
-                                                        IsEnabled="{x:Bind CanAddImages, Mode=OneWay}"
+                                                        TabIndex="202"
+                                                        VerticalAlignment="Top"
+                                                        AutomationProperties.AutomationId="{x:Bind SelectAutomationId}"
+                                                        AutomationProperties.Name="选择此参考设定供 Agent 修订"
+                                                        Click="ReferenceAssetSelectButton_Click"
+                                                        Content="选择"
                                                         Style="{StaticResource WorkbenchSecondaryButtonStyle}" />
                                                 </Grid>
-                                                <ItemsControl
-                                                    AutomationProperties.Name="已导入参考图片"
-                                                    ItemsSource="{x:Bind ReferenceImages}">
-                                                    <ItemsControl.ItemsPanel>
-                                                        <ItemsPanelTemplate>
-                                                            <ItemsWrapGrid
-                                                                ItemHeight="148"
-                                                                ItemWidth="132"
-                                                                Orientation="Horizontal" />
-                                                        </ItemsPanelTemplate>
-                                                    </ItemsControl.ItemsPanel>
-                                                    <ItemsControl.ItemTemplate>
-                                                        <DataTemplate x:DataType="presentation:ReferenceImageAttachmentItemViewModel">
-                                                            <Grid
-                                                                Width="124"
-                                                                Height="140"
-                                                                Margin="0,0,8,8"
-                                                                AutomationProperties.AutomationId="{x:Bind ImageAutomationId}"
-                                                                AutomationProperties.Name="{x:Bind AutomationName}">
-                                                                <Grid.RowDefinitions>
-                                                                    <RowDefinition Height="96" />
-                                                                    <RowDefinition Height="*" />
-                                                                </Grid.RowDefinitions>
-                                                                <Border
-                                                                    Background="{ThemeResource AppSubtleFillBrush}"
-                                                                    BorderBrush="{ThemeResource StrokeBrush}"
-                                                                    BorderThickness="1"
-                                                                    CornerRadius="{StaticResource AppCornerRadiusInset}">
-                                                                    <Image
-                                                                        AutomationProperties.Name="{x:Bind AutomationName}"
-                                                                        Source="{x:Bind PreviewImage, Mode=OneWay}"
-                                                                        Stretch="UniformToFill" />
-                                                                </Border>
-                                                                <Button
-                                                                    Grid.Row="0"
-                                                                    Width="30"
-                                                                    Height="30"
-                                                                    Padding="0"
-                                                                    HorizontalAlignment="Right"
-                                                                    VerticalAlignment="Top"
-                                                                    AutomationProperties.AutomationId="{x:Bind RemoveAutomationId}"
-                                                                    AutomationProperties.Name="移除参考图片"
-                                                                    Click="RemoveReferenceImageButton_Click"
-                                                                    IsEnabled="{x:Bind CanRemove, Mode=OneWay}"
-                                                                    Style="{StaticResource WorkbenchDangerButtonStyle}"
-                                                                    ToolTipService.ToolTip="移除参考图片">
-                                                                    <FontIcon
-                                                                        FontSize="12"
-                                                                        Glyph="&#xE74D;" />
-                                                                </Button>
-                                                                <TextBlock
-                                                                    Grid.Row="1"
-                                                                    Margin="2,5,2,0"
-                                                                    FontSize="11"
-                                                                    Foreground="{ThemeResource SecondaryBrush}"
-                                                                    Text="{x:Bind FileName}"
-                                                                    TextTrimming="CharacterEllipsis"
-                                                                    TextWrapping="NoWrap" />
-                                                            </Grid>
-                                                        </DataTemplate>
-                                                    </ItemsControl.ItemTemplate>
-                                                </ItemsControl>
+                                                <Grid ColumnSpacing="10">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="132" />
+                                                        <ColumnDefinition Width="*" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <ComboBox
+                                                        TabIndex="203"
+                                                        AutomationProperties.AutomationId="{x:Bind KindAutomationId}"
+                                                        AutomationProperties.Name="参考设定种类"
+                                                        Header="种类"
+                                                        IsEnabled="{x:Bind IsEditable, Mode=OneWay}"
+                                                        ItemsSource="{x:Bind KindOptions}"
+                                                        SelectedIndex="{x:Bind SelectedKindIndex, Mode=TwoWay}" />
+                                                    <TextBox
+                                                        Grid.Column="1"
+                                                        TabIndex="204"
+                                                        AutomationProperties.AutomationId="{x:Bind NameAutomationId}"
+                                                        AutomationProperties.Name="参考设定名称"
+                                                        Header="名称"
+                                                        IsReadOnly="{x:Bind IsReadOnly, Mode=OneWay}"
+                                                        Text="{x:Bind Name, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                                </Grid>
+                                                <TextBox
+                                                    TabIndex="205"
+                                                    MinHeight="96"
+                                                    AutomationProperties.AutomationId="{x:Bind DescriptionAutomationId}"
+                                                    AutomationProperties.Name="参考设定描述"
+                                                    Header="描述"
+                                                    IsReadOnly="{x:Bind IsReadOnly, Mode=OneWay}"
+                                                    Style="{StaticResource WorkbenchEditorStyle}"
+                                                    Text="{x:Bind Description, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                                <TextBox
+                                                    TabIndex="206"
+                                                    MinHeight="156"
+                                                    AutomationProperties.AutomationId="{x:Bind PromptAutomationId}"
+                                                    AutomationProperties.Name="参考设定提示词"
+                                                    Header="提示词"
+                                                    IsReadOnly="{x:Bind IsReadOnly, Mode=OneWay}"
+                                                    ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                                    Style="{StaticResource WorkbenchEditorStyle}"
+                                                    Text="{x:Bind Prompt, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
                                             </StackPanel>
-                                        </StackPanel>
+
+                                            <Border
+                                                x:Name="ReferenceAssetMediaDropSurface"
+                                                Grid.Column="1"
+                                                MinHeight="360"
+                                                Padding="14"
+                                                AllowDrop="True"
+                                                AutomationProperties.AutomationId="{x:Bind MediaDropAutomationId}"
+                                                AutomationProperties.Name="{x:Bind MediaDropAutomationName}"
+                                                AutomationProperties.HelpText="可拖入 PNG、JPG 或 JPEG 图片，也可使用添加图片按钮"
+                                                Background="{ThemeResource AppSubtleFillBrush}"
+                                                BorderBrush="{ThemeResource StrokeBrush}"
+                                                BorderThickness="1"
+                                                CornerRadius="{StaticResource AppCornerRadiusInset}"
+                                                DragLeave="ReferenceAssetMediaDropSurface_DragLeave"
+                                                DragOver="ReferenceAssetMediaDropSurface_DragOver"
+                                                Drop="ReferenceAssetMediaDropSurface_Drop">
+                                                <StackPanel Spacing="10">
+                                                    <Grid ColumnSpacing="10">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <StackPanel Spacing="2">
+                                                            <TextBlock
+                                                                Style="{StaticResource WorkbenchFieldLabelStyle}"
+                                                                Text="参考图片" />
+                                                            <TextBlock
+                                                                FontSize="11"
+                                                                Foreground="{ThemeResource SecondaryBrush}"
+                                                                Text="拖入 PNG / JPG / JPEG，单击图片预览"
+                                                                TextWrapping="Wrap" />
+                                                        </StackPanel>
+                                                        <StackPanel
+                                                            Grid.Column="1"
+                                                            HorizontalAlignment="Right"
+                                                            Spacing="6">
+                                                            <Button
+                                                                TabIndex="207"
+                                                                AutomationProperties.AutomationId="{x:Bind ImagesAddAutomationId}"
+                                                                AutomationProperties.Name="添加参考图片"
+                                                                Click="AddReferenceImagesButton_Click"
+                                                                Content="添加图片"
+                                                                IsEnabled="{x:Bind CanAddImages, Mode=OneWay}"
+                                                                Style="{StaticResource WorkbenchSecondaryButtonStyle}" />
+                                                            <TextBlock
+                                                                HorizontalAlignment="Right"
+                                                                FontSize="11"
+                                                                Foreground="{ThemeResource SecondaryBrush}"
+                                                                Text="{x:Bind ImagesCountText, Mode=OneWay}" />
+                                                        </StackPanel>
+                                                    </Grid>
+                                                    <ScrollViewer
+                                                        MaxHeight="510"
+                                                        HorizontalScrollBarVisibility="Disabled"
+                                                        VerticalScrollBarVisibility="Auto">
+                                                        <ItemsControl
+                                                            AutomationProperties.AutomationId="{x:Bind ImagesListAutomationId}"
+                                                            AutomationProperties.Name="已导入参考图片"
+                                                            ItemsSource="{x:Bind ReferenceImages}">
+                                                            <ItemsControl.ItemsPanel>
+                                                                <ItemsPanelTemplate>
+                                                                    <ItemsWrapGrid
+                                                                        ItemHeight="164"
+                                                                        ItemWidth="166"
+                                                                        Orientation="Horizontal" />
+                                                                </ItemsPanelTemplate>
+                                                            </ItemsControl.ItemsPanel>
+                                                            <ItemsControl.ItemTemplate>
+                                                                <DataTemplate x:DataType="presentation:ReferenceImageAttachmentItemViewModel">
+                                                                    <Grid
+                                                                        Width="158"
+                                                                        Height="156"
+                                                                        Margin="0,0,8,8"
+                                                                        AutomationProperties.AutomationId="{x:Bind ImageAutomationId}"
+                                                                        AutomationProperties.Name="{x:Bind AutomationName}">
+                                                                        <Grid.RowDefinitions>
+                                                                            <RowDefinition Height="124" />
+                                                                            <RowDefinition Height="*" />
+                                                                        </Grid.RowDefinitions>
+                                                                        <Button
+                                                                            Padding="0"
+                                                                            TabIndex="208"
+                                                                            HorizontalContentAlignment="Stretch"
+                                                                            VerticalContentAlignment="Stretch"
+                                                                            AutomationProperties.AutomationId="{x:Bind PreviewAutomationId}"
+                                                                            AutomationProperties.Name="{x:Bind PreviewAutomationName}"
+                                                                            Click="ReferenceImagePreviewButton_Click"
+                                                                            CornerRadius="{StaticResource AppCornerRadiusInset}">
+                                                                            <Image
+                                                                                AutomationProperties.AccessibilityView="Raw"
+                                                                                Source="{x:Bind PreviewImage, Mode=OneWay}"
+                                                                                Stretch="Uniform" />
+                                                                        </Button>
+                                                                        <Button
+                                                                            Grid.Row="0"
+                                                                            TabIndex="209"
+                                                                            Width="30"
+                                                                            Height="30"
+                                                                            Padding="0"
+                                                                            HorizontalAlignment="Right"
+                                                                            VerticalAlignment="Top"
+                                                                            AutomationProperties.AutomationId="{x:Bind RemoveAutomationId}"
+                                                                            AutomationProperties.Name="移除参考图片"
+                                                                            Click="RemoveReferenceImageButton_Click"
+                                                                            IsEnabled="{x:Bind CanRemove, Mode=OneWay}"
+                                                                            Style="{StaticResource WorkbenchDangerButtonStyle}"
+                                                                            ToolTipService.ToolTip="移除参考图片">
+                                                                            <FontIcon FontSize="12" Glyph="&#xE74D;" />
+                                                                        </Button>
+                                                                        <TextBlock
+                                                                            Grid.Row="1"
+                                                                            Margin="2,5,2,0"
+                                                                            FontSize="11"
+                                                                            Foreground="{ThemeResource SecondaryBrush}"
+                                                                            Text="{x:Bind FileName}"
+                                                                            TextTrimming="CharacterEllipsis"
+                                                                            TextWrapping="NoWrap" />
+                                                                    </Grid>
+                                                                </DataTemplate>
+                                                            </ItemsControl.ItemTemplate>
+                                                        </ItemsControl>
+                                                    </ScrollViewer>
+                                                </StackPanel>
+                                            </Border>
+                                        </Grid>
                                     </Border>
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                             </ItemsControl>
                         </Grid>
+                        <Button
+                            x:Name="ConfirmReferenceAssetsButton"
+                            TabIndex="210"
+                            Grid.Row="2"
+                            Width="760"
+                            Margin="0,0,0,14"
+                            HorizontalAlignment="Left"
+                            HorizontalContentAlignment="Center"
+                            AutomationProperties.AutomationId="Workbench.Shots.Generate"
+                            AutomationProperties.Name="确认参考设定并生成分镜"
+                            Click="ConfirmReferenceAssetsButton_Click"
+                            Content="确认参考设定并生成分镜"
+                            IsEnabled="{x:Bind ViewModel.CanGenerateShots, Mode=OneWay}"
+                            Style="{StaticResource WorkbenchPrimaryButtonStyle}" />
                     </Grid>
                 </Grid>
             </ScrollViewer>
@@ -1545,15 +1647,15 @@
                                             Style="{StaticResource WorkbenchSecondaryButtonStyle}"
                                             Visibility="Collapsed" />
                                         <Button
-                                            x:Name="AgentShotsReopenButton"
+                                            x:Name="AgentReferenceAssetsReopenButton"
                                             HorizontalAlignment="Stretch"
                                             HorizontalContentAlignment="Center"
-                                            AutomationProperties.AutomationId="Workbench.Agent.Context.ReopenShots"
-                                            AutomationProperties.Name="重新编辑分镜以恢复 Agent 输入"
-                                            AutomationProperties.HelpText="打开重新编辑分镜确认。取消不更改任何状态；确认会保留剧本、全部分镜、当前选择和未发送文字，清除参考设定和本地图片副本。"
-                                            Click="AgentShotsReopenButton_Click"
-                                            Content="重新编辑分镜…"
-                                            IsEnabled="{x:Bind ViewModel.CanReopenShots, Mode=OneWay}"
+                                            AutomationProperties.AutomationId="Workbench.Agent.Context.ReopenReferenceAssets"
+                                            AutomationProperties.Name="重新编辑参考设定以恢复 Agent 输入"
+                                            AutomationProperties.HelpText="打开重新编辑参考设定确认。取消不更改状态；确认会保留剧本和参考设定，清除分镜并恢复参考设定文字编辑。"
+                                            Click="AgentReferenceAssetsReopenButton_Click"
+                                            Content="重新编辑参考设定…"
+                                            IsEnabled="{x:Bind ViewModel.CanReopenReferenceAssets, Mode=OneWay}"
                                             Style="{StaticResource WorkbenchSecondaryButtonStyle}"
                                             Visibility="Collapsed" />
                                     </StackPanel>
@@ -1569,21 +1671,10 @@
                                     BorderThickness="1"
                                     CornerRadius="{StaticResource AppCornerRadiusInset}">
                                     <StackPanel Spacing="9">
-                                        <Grid ColumnSpacing="8">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*" />
-                                                <ColumnDefinition Width="Auto" />
-                                            </Grid.ColumnDefinitions>
-                                            <TextBlock
-                                                FontWeight="SemiBold"
-                                                Foreground="{ThemeResource PrimaryBrush}"
-                                                Text="修改提案" />
-                                            <TextBlock
-                                                Grid.Column="1"
-                                                FontSize="11"
-                                                Foreground="{ThemeResource SecondaryBrush}"
-                                                Text="{x:Bind ViewModel.AgentProposalRevisionText, Mode=OneWay}" />
-                                        </Grid>
+                                        <TextBlock
+                                            FontWeight="SemiBold"
+                                            Foreground="{ThemeResource PrimaryBrush}"
+                                            Text="修改提案" />
                                         <TextBlock
                                             FontSize="11"
                                             Foreground="{ThemeResource SecondaryBrush}"
@@ -1594,6 +1685,93 @@
                                             Foreground="{ThemeResource PrimaryBrush}"
                                             Text="{x:Bind ViewModel.AgentProposalSummary, Mode=OneWay}"
                                             TextWrapping="Wrap" />
+                                        <TextBlock
+                                            AutomationProperties.AutomationId="Workbench.Agent.Proposal.ChangeSummary"
+                                            AutomationProperties.Name="{x:Bind ViewModel.AgentProposalChangeSummary, Mode=OneWay}"
+                                            FontSize="11"
+                                            Foreground="{ThemeResource SecondaryBrush}"
+                                            Text="{x:Bind ViewModel.AgentProposalChangeSummary, Mode=OneWay}"
+                                            TextWrapping="Wrap" />
+                                        <ItemsControl
+                                            AutomationProperties.AutomationId="Workbench.Agent.Proposal.Cards"
+                                            AutomationProperties.Name="完整候选卡内容"
+                                            ItemsSource="{x:Bind ViewModel.AgentProposalCards, Mode=OneWay}">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate x:DataType="presentation:AgentProposalCardItemViewModel">
+                                                    <Border
+                                                        Margin="0,0,0,8"
+                                                        Padding="10"
+                                                        AutomationProperties.AutomationId="{x:Bind AutomationId}"
+                                                        AutomationProperties.Name="{x:Bind AutomationName}"
+                                                        Background="{ThemeResource AppSubtleFillBrush}"
+                                                        BorderBrush="{ThemeResource StrokeBrush}"
+                                                        BorderThickness="1"
+                                                        CornerRadius="{StaticResource AppCornerRadiusCompact}">
+                                                        <StackPanel Spacing="7">
+                                                            <Grid ColumnSpacing="8">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="*" />
+                                                                    <ColumnDefinition Width="Auto" />
+                                                                </Grid.ColumnDefinitions>
+                                                                <TextBlock
+                                                                    FontSize="12"
+                                                                    FontWeight="SemiBold"
+                                                                    Foreground="{ThemeResource PrimaryBrush}"
+                                                                    Text="{x:Bind Title}"
+                                                                    TextWrapping="Wrap" />
+                                                                <Border
+                                                                    Grid.Column="1"
+                                                                    Padding="7,2"
+                                                                    Background="{ThemeResource WarningSurfaceBrush}"
+                                                                    CornerRadius="{StaticResource AppCornerRadiusPill}">
+                                                                    <TextBlock
+                                                                        FontSize="10"
+                                                                        FontWeight="SemiBold"
+                                                                        Foreground="{ThemeResource WarningBrush}"
+                                                                        Text="{x:Bind ChangeKindText}" />
+                                                                </Border>
+                                                            </Grid>
+                                                            <ItemsControl ItemsSource="{x:Bind Fields}">
+                                                                <ItemsControl.ItemTemplate>
+                                                                    <DataTemplate x:DataType="presentation:AgentProposalFieldItemViewModel">
+                                                                        <Grid
+                                                                            Margin="0,0,0,4"
+                                                                            AutomationProperties.Name="{x:Bind AutomationName}">
+                                                                            <Border
+                                                                                Visibility="{x:Bind HighlightVisibility}"
+                                                                                Background="{ThemeResource WarningSurfaceBrush}"
+                                                                                BorderBrush="{ThemeResource WarningStrokeBrush}"
+                                                                                BorderThickness="1"
+                                                                                CornerRadius="{StaticResource AppCornerRadiusCompact}" />
+                                                                            <StackPanel Margin="8,6" Spacing="2">
+                                                                                <TextBlock
+                                                                                    FontSize="10"
+                                                                                    FontWeight="SemiBold"
+                                                                                    Foreground="{ThemeResource SecondaryBrush}"
+                                                                                    Text="{x:Bind Label}" />
+                                                                                <TextBlock
+                                                                                    FontSize="11"
+                                                                                    Foreground="{ThemeResource PrimaryBrush}"
+                                                                                    Text="{x:Bind Value}"
+                                                                                    TextWrapping="Wrap" />
+                                                                            </StackPanel>
+                                                                        </Grid>
+                                                                    </DataTemplate>
+                                                                </ItemsControl.ItemTemplate>
+                                                            </ItemsControl>
+                                                            <TextBlock
+                                                                Visibility="{x:Bind ImpactVisibility}"
+                                                                AutomationProperties.LiveSetting="Polite"
+                                                                FontSize="11"
+                                                                FontWeight="SemiBold"
+                                                                Foreground="{ThemeResource WarningBrush}"
+                                                                Text="{x:Bind ImpactText}"
+                                                                TextWrapping="Wrap" />
+                                                        </StackPanel>
+                                                    </Border>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
                                         <TextBlock
                                             x:Name="AgentProposalWarningText"
                                             AutomationProperties.AccessibilityView="Content"
@@ -1625,9 +1803,9 @@
                                                 HorizontalAlignment="Stretch"
                                                 HorizontalContentAlignment="Center"
                                                 AutomationProperties.AutomationId="Workbench.Agent.Proposal.Apply"
-                                                AutomationProperties.Name="应用 Agent 修改提案"
+                                                AutomationProperties.Name="{x:Bind ViewModel.AgentProposalApplyAutomationName, Mode=OneWay}"
                                                 Click="ApplyAgentProposalButton_Click"
-                                                Content="应用修改"
+                                                Content="{x:Bind ViewModel.AgentProposalApplyText, Mode=OneWay}"
                                                 IsEnabled="{x:Bind ViewModel.CanApplyAgentProposal, Mode=OneWay}"
                                                 Style="{StaticResource WorkbenchPrimaryButtonStyle}" />
                                         </Grid>
@@ -1798,27 +1976,89 @@
         </ContentDialog>
 
         <ContentDialog
-            x:Name="ReopenShotsDialog"
+            x:Name="ReopenReferenceAssetsDialog"
             Grid.RowSpan="3"
-            AutomationProperties.AutomationId="Workbench.Shots.Reopen.Dialog"
-            AutomationProperties.Name="重新编辑分镜确认"
+            AutomationProperties.AutomationId="Workbench.ReferenceAssets.Reopen.Dialog"
+            AutomationProperties.Name="重新编辑参考设定确认"
             CloseButtonStyle="{StaticResource AppDialogButtonStyle}"
             CloseButtonText="取消"
             CornerRadius="{StaticResource AppCornerRadiusSurface}"
             DefaultButton="Close"
-            Opened="ReopenShotsDialog_Opened"
+            Opened="ReopenReferenceAssetsDialog_Opened"
             PrimaryButtonStyle="{StaticResource WorkbenchDangerButtonStyle}"
             PrimaryButtonText="清除下游并重新编辑"
-            Title="重新编辑分镜？">
+            Title="重新编辑参考设定？">
             <StackPanel Spacing="10">
                 <TextBlock
-                    Text="将清除当前参考图卡及其已导入的本地图片副本，并把分镜恢复为可编辑状态；已确认剧本会保留。"
+                    Text="将清除当前分镜，并把参考设定文字恢复为可编辑状态；剧本、参考设定和已导入图片会保留。"
                     TextWrapping="Wrap" />
                 <TextBlock
                     Foreground="{ThemeResource SecondaryBrush}"
-                    Text="此操作本身不会调用模型，删除的本地图片副本无法从工作台恢复。"
+                    Text="此操作本身不会调用模型；再次确认参考设定后才会重新生成分镜。"
                     TextWrapping="Wrap" />
             </StackPanel>
+        </ContentDialog>
+
+        <ContentDialog
+            x:Name="ReferenceImagePreviewDialog"
+            Grid.RowSpan="3"
+            AutomationProperties.AutomationId="Workbench.ReferenceAssets.Image.Preview.Dialog"
+            AutomationProperties.Name="参考图片预览"
+            CloseButtonStyle="{StaticResource AppDialogButtonStyle}"
+            CloseButtonText="关闭"
+            CornerRadius="{StaticResource AppCornerRadiusSurface}"
+            DefaultButton="Close"
+            Title="参考图片预览">
+            <Grid MinWidth="560" RowSpacing="12">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <Border
+                    MinHeight="360"
+                    MaxHeight="640"
+                    Background="{ThemeResource AppSubtleFillBrush}"
+                    BorderBrush="{ThemeResource StrokeBrush}"
+                    BorderThickness="1"
+                    CornerRadius="{StaticResource AppCornerRadiusInset}">
+                    <Image
+                        x:Name="ReferenceImagePreviewDialogImage"
+                        AutomationProperties.AutomationId="Workbench.ReferenceAssets.Image.Preview.Content"
+                        AutomationProperties.Name="预览中的参考图片"
+                        Stretch="Uniform" />
+                </Border>
+                <Grid Grid.Row="1" ColumnSpacing="10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Button
+                        x:Name="PreviousReferenceImageButton"
+                        AutomationProperties.AutomationId="Workbench.ReferenceAssets.Image.Preview.Previous"
+                        AutomationProperties.Name="预览上一张参考图片"
+                        Click="PreviousReferenceImageButton_Click"
+                        Content="上一张"
+                        Style="{StaticResource WorkbenchSecondaryButtonStyle}" />
+                    <TextBlock
+                        x:Name="ReferenceImagePreviewCaptionText"
+                        Grid.Column="1"
+                        VerticalAlignment="Center"
+                        AutomationProperties.LiveSetting="Polite"
+                        FontSize="12"
+                        Foreground="{ThemeResource SecondaryBrush}"
+                        TextAlignment="Center"
+                        TextTrimming="CharacterEllipsis" />
+                    <Button
+                        x:Name="NextReferenceImageButton"
+                        Grid.Column="2"
+                        AutomationProperties.AutomationId="Workbench.ReferenceAssets.Image.Preview.Next"
+                        AutomationProperties.Name="预览下一张参考图片"
+                        Click="NextReferenceImageButton_Click"
+                        Content="下一张"
+                        Style="{StaticResource WorkbenchSecondaryButtonStyle}" />
+                </Grid>
+            </Grid>
         </ContentDialog>
 
         <ContentDialog
@@ -1841,6 +2081,3 @@
         </ContentDialog>
     </Grid>
 </UserControl>
-
-
-

@@ -182,8 +182,7 @@ internal static class ProjectWorkspaceValidation
                     StringComparison.Ordinal) ||
                 !IsRequiredText(value.Description, MaxDescriptionLength) ||
                 !IsRequiredText(value.Prompt, MaxPromptLength) ||
-                value.SourceShotSequences is null ||
-                value.SourceShotSequences.Count == 0)
+                value.SourceShotSequences is null)
             {
                 return InvalidReferenceAsset(index);
             }
@@ -485,9 +484,7 @@ internal static class ProjectWorkspaceValidation
             }
         }
 
-        if (value.Stage is
-            ProjectWorkspaceStage.ShotDraft or
-            ProjectWorkspaceStage.ReferenceAssetsReady)
+        if (value.Stage == ProjectWorkspaceStage.ShotDraft)
         {
             ProjectWorkspaceError? shotsError = ValidateShots(
                 value.Shots,
@@ -500,7 +497,9 @@ internal static class ProjectWorkspaceValidation
             }
         }
 
-        if (value.Stage == ProjectWorkspaceStage.ReferenceAssetsReady)
+        if (value.Stage is
+            ProjectWorkspaceStage.ReferenceAssetsDraft or
+            ProjectWorkspaceStage.ShotDraft)
         {
             ProjectWorkspaceError? referenceError = ValidateReferenceAssets(
                 value.ReferenceAssets,
@@ -520,19 +519,19 @@ internal static class ProjectWorkspaceValidation
                 value.Shots.Count == 0 &&
                 value.ReferenceAssets.Count == 0 &&
                 !value.IsScriptFrozen &&
-                !value.AreShotsFrozen,
+                !value.AreReferenceAssetsFrozen,
             ProjectWorkspaceStage.ScriptDraft =>
                 value.Shots.Count == 0 &&
                 value.ReferenceAssets.Count == 0 &&
                 !value.IsScriptFrozen &&
-                !value.AreShotsFrozen,
+                !value.AreReferenceAssetsFrozen,
+            ProjectWorkspaceStage.ReferenceAssetsDraft =>
+                value.Shots.Count == 0 &&
+                value.IsScriptFrozen &&
+                !value.AreReferenceAssetsFrozen,
             ProjectWorkspaceStage.ShotDraft =>
-                value.ReferenceAssets.Count == 0 &&
                 value.IsScriptFrozen &&
-                !value.AreShotsFrozen,
-            ProjectWorkspaceStage.ReferenceAssetsReady =>
-                value.IsScriptFrozen &&
-                value.AreShotsFrozen,
+                value.AreReferenceAssetsFrozen,
             _ => false
         };
 
@@ -552,7 +551,7 @@ internal static class ProjectWorkspaceValidation
             shots,
             referenceAssets,
             value.IsScriptFrozen,
-            value.AreShotsFrozen,
+            value.AreReferenceAssetsFrozen,
             value.WorkspaceRevision);
         return null;
     }
@@ -662,7 +661,8 @@ internal static class ProjectWorkspaceValidation
                 left.ReferenceAssets,
                 right.ReferenceAssets) &&
             left.IsScriptFrozen == right.IsScriptFrozen &&
-            left.AreShotsFrozen == right.AreShotsFrozen;
+            left.AreReferenceAssetsFrozen ==
+                right.AreReferenceAssetsFrozen;
     }
 
     private static ProjectWorkspaceError? ValidateReferenceImages(
@@ -776,7 +776,11 @@ internal static class ProjectWorkspaceValidation
 
     private static bool AgentTargetShapeIsValid(ProjectAgentTargetDto value)
     {
-        if (value.Kind == ProjectAgentTargetKind.Script)
+        if (value.Kind is
+            ProjectAgentTargetKind.Script or
+            ProjectAgentTargetKind.ScriptStage or
+            ProjectAgentTargetKind.ReferenceAssetStage or
+            ProjectAgentTargetKind.ShotStage)
         {
             return value.ShotSequence is null &&
                 value.ReferenceAssetId is null;

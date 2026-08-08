@@ -445,12 +445,6 @@ internal sealed class ApplicationStorageService :
                     StorageLocationErrorCode.TargetUnavailable);
             }
 
-            if (targetExists)
-            {
-                return ResultFailure(
-                    StorageLocationErrorCode.TargetConflict);
-            }
-
             try
             {
                 if (!ProjectStorageRootResolver.TryProbe(
@@ -533,10 +527,24 @@ internal sealed class ApplicationStorageService :
                     StorageLocationErrorCode.TargetUnavailable);
             }
 
+            bool adoptExistingTarget = false;
+
             if (targetExists)
             {
-                return ResultFailure(
-                    StorageLocationErrorCode.TargetConflict);
+                ApplicationStorageMigrationResult existingTargetValidation =
+                    await ApplicationStorageMigration.ValidateExistingTargetAsync(
+                        targetRoot,
+                        verifiedTargetPhysicalRoot,
+                        cancellationToken).ConfigureAwait(false);
+
+                if (!existingTargetValidation.IsSuccess)
+                {
+                    return ResultFailure(
+                        existingTargetValidation.ErrorCode ??
+                        StorageLocationErrorCode.TargetConflict);
+                }
+
+                adoptExistingTarget = true;
             }
 
             cancellationToken.ThrowIfCancellationRequested();
@@ -553,6 +561,7 @@ internal sealed class ApplicationStorageService :
                     ActiveDataRootPath =
                         _bootstrap.ActiveDataRootPath,
                     PendingDataRootPath = targetRoot,
+                    PendingDataRootReuseExisting = adoptExistingTarget,
                     MigrationId = migrationId,
                     LastErrorCode = null
                 };
@@ -582,7 +591,9 @@ internal sealed class ApplicationStorageService :
                         staged.ActiveDataRootPath),
                 restartRequired: true,
                 notice:
-                    "已记录新的存储位置。应用将在下次启动时复制并校验现有数据；旧目录不会自动删除。");
+                    adoptExistingTarget
+                        ? "已识别现有应用数据目录。应用将在下次启动时继承其中的数据；旧目录不会自动删除。"
+                        : "已记录新的存储位置。应用将在下次启动时复制并校验现有数据；旧目录不会自动删除。");
 
             if (!string.IsNullOrWhiteSpace(previousPendingRoot) &&
                 !string.IsNullOrWhiteSpace(previousMigrationId) &&
@@ -682,7 +693,8 @@ internal sealed class ApplicationStorageService :
                     _currentProjectStorage.RootPath,
                     _currentProviderSettingsPath,
                     pendingRoot,
-                    migrationId),
+                    migrationId,
+                    current.PendingDataRootReuseExisting),
                 cancellationToken).ConfigureAwait(false);
 
         if (!migration.IsSuccess)
@@ -754,6 +766,7 @@ internal sealed class ApplicationStorageService :
                 SchemaVersion = BootstrapSchemaVersion,
                 ActiveDataRootPath = pendingRoot,
                 PendingDataRootPath = null,
+                PendingDataRootReuseExisting = false,
                 MigrationId = null,
                 LastErrorCode = null
             };
@@ -1229,7 +1242,9 @@ internal sealed class ApplicationStorageService :
             string.Equals(
                 first.MigrationId,
                 second.MigrationId,
-                StringComparison.Ordinal);
+                StringComparison.Ordinal) &&
+            first.PendingDataRootReuseExisting ==
+                second.PendingDataRootReuseExisting;
     }
 
 
@@ -1248,6 +1263,8 @@ internal sealed class ApplicationStorageService :
                 first.MigrationId,
                 second.MigrationId,
                 StringComparison.Ordinal) &&
+            first.PendingDataRootReuseExisting ==
+                second.PendingDataRootReuseExisting &&
             first.LastErrorCode == second.LastErrorCode;
     }
 
@@ -1370,6 +1387,12 @@ internal sealed class ApplicationStorageService :
         }
 
         bool hasPending = pendingRoot is not null;
+        if (!hasPending && document.PendingDataRootReuseExisting)
+        {
+            notice = "应用数据切换信息中的继承标记不完整。";
+            return false;
+        }
+
         bool hasMigrationId =
             !string.IsNullOrWhiteSpace(document.MigrationId);
 
@@ -1559,6 +1582,9 @@ internal sealed class ApplicationStorageService :
 
         [JsonPropertyName("pendingDataRootPath")]
         public string? PendingDataRootPath { get; set; }
+
+        [JsonPropertyName("pendingDataRootReuseExisting")]
+        public bool PendingDataRootReuseExisting { get; set; }
 
         [JsonPropertyName("migrationId")]
         public string? MigrationId { get; set; }

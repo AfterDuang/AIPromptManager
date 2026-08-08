@@ -22,7 +22,10 @@ public enum ProjectAgentTargetKind
 {
     Script = 0,
     Shot = 1,
-    ReferenceAsset = 2
+    ReferenceAsset = 2,
+    ScriptStage = 3,
+    ReferenceAssetStage = 4,
+    ShotStage = 5
 }
 
 public enum ProjectAgentTurnState
@@ -66,6 +69,14 @@ public sealed record ProjectAgentConversationDto(
     Guid ProjectId,
     IReadOnlyList<ProjectAgentTurnDto> Turns);
 
+public sealed record ReferenceAssetShotUsageDto(
+    Guid ReferenceAssetId,
+    IReadOnlyList<int> SourceShotSequences);
+
+public sealed record ShotStageContentDto(
+    IReadOnlyList<ShotDraftDto> Shots,
+    IReadOnlyList<ReferenceAssetShotUsageDto> ReferenceUsages);
+
 public sealed record ProjectAgentRevisionProposalDto(
     Guid ProposalId,
     Guid TurnId,
@@ -77,7 +88,9 @@ public sealed record ProjectAgentRevisionProposalDto(
     string Summary,
     ScriptDraftDto? ProposedScript,
     ShotDraftDto? ProposedShot,
-    ReferenceAssetPromptDto? ProposedReferenceAsset);
+    ReferenceAssetPromptDto? ProposedReferenceAsset,
+    ShotStageContentDto? ProposedShotStage,
+    IReadOnlyList<ReferenceAssetPromptDto>? ProposedReferenceAssetStage);
 
 public sealed record PrepareProjectAgentRevisionCommand(
     Guid ProjectId,

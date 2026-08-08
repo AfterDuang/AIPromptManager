@@ -11,7 +11,7 @@
   <Identity
     Name="d6603fe9-44ad-41b5-a0a2-8cfb9cda8ec7"
     Publisher="CN=icesm"
-    Version="1.0.0.0" />
+    Version="1.1.0.0" />
 
   <mp:PhoneIdentity PhoneProductId="d6603fe9-44ad-41b5-a0a2-8cfb9cda8ec7" PhonePublisherId="00000000-0000-0000-0000-000000000000"/>
 

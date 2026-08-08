@@ -346,7 +346,7 @@
                                             <TextBlock
                                                 x:Name="ProjectStorageRestartRequiredText"
                                                 Foreground="{ThemeResource SecondaryBrush}"
-                                                Text="新位置已记录。下次启动时会复制并校验数据，成功后才从新位置读取。"
+                                                Text="新位置已记录。下次启动时会复制或继承并校验数据，成功后才从新位置读取。"
                                                 TextWrapping="Wrap" />
                                         </StackPanel>
                                     </Border>
@@ -378,7 +378,7 @@
 
                                         <TextBlock
                                             Style="{StaticResource CaptionTextStyle}"
-                                            Text="请选择父目录；应用会使用其下的 AIPromptManager 文件夹。确认后只记录待迁移位置，下次启动才复制并校验；旧目录会保留。"
+                                            Text="请选择父目录；应用会使用其下的 AIPromptManager 文件夹。确认后只记录待迁移位置，下次启动会复制新数据或继承兼容的旧数据根并校验；旧目录会保留。"
                                             TextWrapping="Wrap" />
                                         <TextBlock
                                             x:Name="ProjectStorageNoticeText"
@@ -467,7 +467,7 @@
                             <Border Padding="22" Style="{StaticResource SettingsCardStyle}">
                                 <StackPanel Spacing="8">
                                     <TextBlock FontFamily="Segoe UI Variable Display" FontSize="20" FontWeight="SemiBold" Foreground="{ThemeResource PrimaryBrush}" Text="AI 提示词管理器" />
-                                    <TextBlock FontSize="13" Foreground="{ThemeResource SecondaryBrush}" Text="版本 1.0.0" />
+                                    <TextBlock FontSize="13" Foreground="{ThemeResource SecondaryBrush}" Text="版本 1.1" />
                                     <TextBlock Style="{StaticResource CaptionTextStyle}" Text="当前阶段包含项目中心、模型供应商配置、项目工作台与本地项目持久化。" />
                                 </StackPanel>
                             </Border>

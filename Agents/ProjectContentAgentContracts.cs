@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using AIPromptManager.Workspaces;
 
 namespace AIPromptManager.Agents;
 
@@ -67,3 +69,7 @@ internal sealed record ProjectContentAgentResult<T>(
     }
 }
 
+internal sealed record ShotBreakdownWithReferencesDto(
+    IReadOnlyList<ShotDraftDto> Shots,
+    IReadOnlyDictionary<Guid, IReadOnlyList<int>>
+        ReferenceAssetShotSequences);

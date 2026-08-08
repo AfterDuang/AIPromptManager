@@ -10,8 +10,8 @@ public enum ProjectWorkspaceStage
 {
     Brief = 0,
     ScriptDraft = 1,
-    ShotDraft = 2,
-    ReferenceAssetsReady = 3
+    ReferenceAssetsDraft = 2,
+    ShotDraft = 3
 }
 
 public enum ReferenceAssetKind
@@ -30,7 +30,7 @@ public enum ReferenceAssetKind
 public enum ProjectWorkspaceReopenTarget
 {
     Script = 0,
-    Shots = 1
+    ReferenceAssets = 1
 }
 
 public static class ReferenceImageRules
@@ -74,7 +74,7 @@ public sealed record ProjectWorkspaceDto(
     IReadOnlyList<ShotDraftDto> Shots,
     IReadOnlyList<ReferenceAssetPromptDto> ReferenceAssets,
     bool IsScriptFrozen,
-    bool AreShotsFrozen,
+    bool AreReferenceAssetsFrozen,
     long WorkspaceRevision);
 
 public sealed record SaveProjectWorkspaceDraftCommand(
@@ -85,21 +85,25 @@ public sealed record SaveProjectWorkspaceDraftCommand(
     IReadOnlyList<ShotDraftDto>? Shots,
     IReadOnlyList<ReferenceAssetPromptDto>? ReferenceAssets,
     bool IsScriptFrozen,
-    bool AreShotsFrozen);
+    bool AreReferenceAssetsFrozen);
 
 public sealed record GenerateScriptCommand(
     Guid ProjectId,
     string? Brief,
+    long ExpectedWorkspaceRevision,
     WorkbenchModelRequestSnapshot? ModelRequest = null);
 
 public sealed record GenerateShotBreakdownCommand(
     Guid ProjectId,
-    ScriptDraftDto? CurrentDraft,
+    ScriptDraftDto? CurrentScript,
+    IReadOnlyList<ReferenceAssetPromptDto>? CurrentReferenceAssets,
+    long ExpectedWorkspaceRevision,
     WorkbenchModelRequestSnapshot? ModelRequest = null);
 
 public sealed record GenerateReferenceAssetsCommand(
     Guid ProjectId,
-    IReadOnlyList<ShotDraftDto>? CurrentShots,
+    ScriptDraftDto? CurrentScript,
+    long ExpectedWorkspaceRevision,
     WorkbenchModelRequestSnapshot? ModelRequest = null);
 
 public sealed record ImportReferenceImagesCommand(

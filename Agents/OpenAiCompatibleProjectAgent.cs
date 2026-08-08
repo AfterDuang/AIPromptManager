@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -27,12 +28,15 @@ public sealed class OpenAiCompatibleProjectAgent :
     private const string ShotSystemPrompt = """
         你是短视频分镜内容生成器。你不能调用工具，也不能声称执行了外部操作。
         只输出一个 JSON 对象，不要输出 Markdown、代码围栏或解释。
-        JSON 必须且只能包含 shots；shots 是 1 到 100 个对象的数组。
+        JSON 必须且只能包含 shots、referenceAssetMappings；shots 是 1 到 100 个对象的数组。
         每个对象必须且只能包含 sequence、timeRange、description、prompt。
         sequence 必须从 1 开始连续递增；timeRange 必须使用 ASCII 的 start-ends 格式，
         例如 0-3.5s，且不超过 80 字符；description 不超过 8000 字符；prompt 不超过 20000 字符。
         第一段必须从 0 开始，所有时间范围必须按脚本时长连续覆盖且不重叠；每个独立 prompt 都要包含主体、动作、场景、
-        构图或景别、镜头运动、光线、风格与跨镜头连续性信息。同一人物、服装、道具和地点跨镜头必须使用一致且明确的名称。
+        构图或景别、镜头运动、光线、风格与跨镜头连续性信息。同一人物、服装、道具和地点跨镜头必须使用输入参考设定的一致名称。
+        referenceAssetMappings 必须为每个输入参考设定输出且仅输出一个对象，每个对象必须且只能包含
+        referenceAssetId、sourceShotSequences；referenceAssetId 必须原样使用输入 Guid，sourceShotSequences
+        是使用该设定的镜头序号严格递增无重复数组，允许为空。不得新增、删除或修改参考设定。
         """;
 
     private const string ShotRevisionSystemPrompt = """
@@ -50,9 +54,8 @@ public sealed class OpenAiCompatibleProjectAgent :
         每个对象必须且只能包含 sequence、kind、name、description、sourceShotSequences、prompt。
         sequence 必须从 1 开始连续递增；kind 只能是 character、outfit、prop、location、vehicle、
         creature、graphic、visualStyle、other；name 是不超过 120 字符的单行名称；description 不超过
-        8000 字符；prompt 不超过 20000 字符；sourceShotSequences 必须是严格递增、无重复且引用输入
-        分镜的非空整数数组。
-        必须综合 brief、完整剧本和全部分镜，只提取整支短片为了保持视觉一致而需要先建立参考图的
+        8000 字符；prompt 不超过 20000 字符；sourceShotSequences 在此阶段必须为空数组。
+        必须综合 brief 和完整剧本，只提取整支短片为了保持视觉一致而需要先建立参考图的
         人物、服装、道具、场景、载具、生物、图形标识或全局风格。同一视觉身份跨镜头只输出一次并
         合并来源镜头；同一分类和名称不得重复。不要按镜头逐项生成，不要求覆盖每个镜头，也不要把
         临时动作、表情、镜头运动或普通光线变化拆成设定。prompt 应描述稳定设计展示而非复述剧情
@@ -68,6 +71,19 @@ public sealed class OpenAiCompatibleProjectAgent :
         不超过 120 字符的单行名称；description 不超过 8000 字符；prompt 不超过 20000
         字符。只修改目标设定的上述内容；应用会在代码层保留其标识、序号、来源镜头和
         已导入参考图，并校验它与其他设定不重复。
+        """;
+
+    private const string ReferenceAssetStageRevisionSystemPrompt = """
+        你是短视频参考图设定阶段修订器。你不能调用工具，也不能声称执行了外部操作。
+        只输出一个 JSON 对象，不要输出 Markdown、代码围栏或解释。
+        JSON 必须且只能包含 referenceAssets；referenceAssets 是 0 到 100 个对象的数组。
+        每个对象必须且只能包含 id、sequence、kind、name、description、sourceShotSequences、prompt。
+        现有设定必须原样使用输入 id；删除通过省略该 id 明确表达；新增设定的 id 必须为 null，
+        应用会分配稳定 Guid。不得为同一个现有 id 输出多项，也不得编造非空 id。
+        sequence 必须从 1 开始连续递增；kind 只能是 character、outfit、prop、location、vehicle、
+        creature、graphic、visualStyle、other；name 是不超过 120 字符的单行名称；description 不超过
+        8000 字符；prompt 不超过 20000 字符；sourceShotSequences 在此阶段必须为空数组。
+        同一分类和名称不得重复；保留未受修改要求影响的设定。
         """;
 
     private readonly OpenAiCompatibleChatClient _chatClient;
@@ -184,9 +200,10 @@ public sealed class OpenAiCompatibleProjectAgent :
             cancellationToken);
     }
 
-    internal Task<ProjectContentAgentResult<IReadOnlyList<ShotDraftDto>>>
+    internal Task<ProjectContentAgentResult<ShotBreakdownWithReferencesDto>>
         GenerateShotBreakdownAsync(
             ScriptDraftDto script,
+            IReadOnlyList<ReferenceAssetPromptDto> referenceAssets,
             WorkbenchModelRequestSnapshot? modelRequest,
             CancellationToken cancellationToken = default)
     {
@@ -197,20 +214,25 @@ public sealed class OpenAiCompatibleProjectAgent :
                 "operation",
                 "generateShotBreakdown");
             WriteScript(writer, "script", script);
+            WriteReferenceAssets(writer, "referenceAssets", referenceAssets);
             writer.WriteEndObject();
         });
 
-        return CompleteAndParseAsync<IReadOnlyList<ShotDraftDto>>(
+        return CompleteAndParseAsync(
             ShotSystemPrompt,
             userPrompt,
-            value => ParseShots(value, script.DurationSeconds),
+            value => ParseShotBreakdownWithReferences(
+                value,
+                script.DurationSeconds,
+                referenceAssets),
             modelRequest,
             cancellationToken);
     }
 
-    internal Task<ProjectContentAgentResult<IReadOnlyList<ShotDraftDto>>>
+    internal Task<ProjectContentAgentResult<ShotBreakdownWithReferencesDto>>
         ReviseShotBreakdownAsync(
             ScriptDraftDto script,
+            IReadOnlyList<ReferenceAssetPromptDto> referenceAssets,
             IReadOnlyList<ShotDraftDto> currentDraft,
             string revisionRequest,
             WorkbenchModelRequestSnapshot? modelRequest,
@@ -223,6 +245,7 @@ public sealed class OpenAiCompatibleProjectAgent :
                 "operation",
                 "reviseShotBreakdown");
             WriteScript(writer, "script", script);
+            WriteReferenceAssets(writer, "referenceAssets", referenceAssets);
             WriteShots(
                 writer,
                 "currentDraft",
@@ -233,10 +256,13 @@ public sealed class OpenAiCompatibleProjectAgent :
             writer.WriteEndObject();
         });
 
-        return CompleteAndParseAsync<IReadOnlyList<ShotDraftDto>>(
+        return CompleteAndParseAsync(
             ShotSystemPrompt,
             userPrompt,
-            value => ParseShots(value, script.DurationSeconds),
+            value => ParseShotBreakdownWithReferences(
+                value,
+                script.DurationSeconds,
+                referenceAssets),
             modelRequest,
             cancellationToken);
     }
@@ -245,6 +271,7 @@ public sealed class OpenAiCompatibleProjectAgent :
         ReviseShotAsync(
             ScriptDraftDto script,
             IReadOnlyList<ShotDraftDto> shots,
+            IReadOnlyList<ReferenceAssetPromptDto> referenceAssets,
             ShotDraftDto target,
             string revisionRequest,
             WorkbenchModelRequestSnapshot? modelRequest,
@@ -256,6 +283,7 @@ public sealed class OpenAiCompatibleProjectAgent :
             writer.WriteString("operation", "reviseShot");
             WriteScript(writer, "script", script);
             WriteShots(writer, "shots", shots);
+            WriteReferenceAssets(writer, "referenceAssets", referenceAssets);
             WriteShot(writer, "target", target);
             writer.WriteString("revisionRequest", revisionRequest);
             writer.WriteEndObject();
@@ -277,7 +305,6 @@ public sealed class OpenAiCompatibleProjectAgent :
         GenerateReferenceAssetsAsync(
             string brief,
             ScriptDraftDto script,
-            IReadOnlyList<ShotDraftDto> shots,
             WorkbenchModelRequestSnapshot? modelRequest,
             CancellationToken cancellationToken = default)
     {
@@ -289,14 +316,15 @@ public sealed class OpenAiCompatibleProjectAgent :
                 "generateReferenceAssets");
             writer.WriteString("brief", brief);
             WriteScript(writer, "script", script);
-            WriteShots(writer, "shots", shots);
             writer.WriteEndObject();
         });
 
         return CompleteAndParseAsync<IReadOnlyList<ReferenceAssetPromptDto>>(
             ReferenceAssetSystemPrompt,
             userPrompt,
-            value => ParseReferenceAssets(value, shots),
+            value => ParseReferenceAssets(
+                value,
+                Array.Empty<ShotDraftDto>()),
             modelRequest,
             cancellationToken);
     }
@@ -305,7 +333,6 @@ public sealed class OpenAiCompatibleProjectAgent :
         ReviseReferenceAssetsAsync(
             string brief,
             ScriptDraftDto script,
-            IReadOnlyList<ShotDraftDto> shots,
             IReadOnlyList<ReferenceAssetPromptDto> currentDraft,
             string revisionRequest,
             WorkbenchModelRequestSnapshot? modelRequest,
@@ -319,7 +346,6 @@ public sealed class OpenAiCompatibleProjectAgent :
                 "reviseReferenceAssets");
             writer.WriteString("brief", brief);
             WriteScript(writer, "script", script);
-            WriteShots(writer, "shots", shots);
             WriteReferenceAssets(
                 writer,
                 "currentDraft",
@@ -331,9 +357,11 @@ public sealed class OpenAiCompatibleProjectAgent :
         });
 
         return CompleteAndParseAsync<IReadOnlyList<ReferenceAssetPromptDto>>(
-            ReferenceAssetSystemPrompt,
+            ReferenceAssetStageRevisionSystemPrompt,
             userPrompt,
-            value => ParseReferenceAssets(value, shots),
+            value => ParseReferenceAssetStageRevision(
+                value,
+                currentDraft),
             modelRequest,
             cancellationToken);
     }
@@ -342,7 +370,6 @@ public sealed class OpenAiCompatibleProjectAgent :
         ReviseReferenceAssetAsync(
             string brief,
             ScriptDraftDto script,
-            IReadOnlyList<ShotDraftDto> shots,
             IReadOnlyList<ReferenceAssetPromptDto> assets,
             ReferenceAssetPromptDto target,
             string revisionRequest,
@@ -355,7 +382,6 @@ public sealed class OpenAiCompatibleProjectAgent :
             writer.WriteString("operation", "reviseReferenceAsset");
             writer.WriteString("brief", brief);
             WriteScript(writer, "script", script);
-            WriteShots(writer, "shots", shots);
             WriteReferenceAssets(writer, "assets", assets);
             WriteReferenceAsset(writer, "target", target);
             writer.WriteString("revisionRequest", revisionRequest);
@@ -367,7 +393,7 @@ public sealed class OpenAiCompatibleProjectAgent :
             userPrompt,
             value => ParseReferenceAssetRevision(
                 value,
-                shots,
+                Array.Empty<ShotDraftDto>(),
                 assets,
                 target),
             modelRequest,
@@ -640,6 +666,128 @@ public sealed class OpenAiCompatibleProjectAgent :
         }
     }
 
+    private static ShotBreakdownWithReferencesDto?
+        ParseShotBreakdownWithReferences(
+            string content,
+            int expectedDurationSeconds,
+            IReadOnlyList<ReferenceAssetPromptDto> referenceAssets)
+    {
+        try
+        {
+            using JsonDocument document = ParseDocument(content);
+            JsonElement root = document.RootElement;
+
+            if (!HasExactProperties(
+                    root,
+                    "shots",
+                    "referenceAssetMappings") ||
+                !root.TryGetProperty("shots", out JsonElement shotValues) ||
+                shotValues.ValueKind != JsonValueKind.Array ||
+                !root.TryGetProperty(
+                    "referenceAssetMappings",
+                    out JsonElement mappingValues) ||
+                mappingValues.ValueKind != JsonValueKind.Array)
+            {
+                return null;
+            }
+
+            List<ShotDraftDto> candidates = [];
+            foreach (JsonElement value in shotValues.EnumerateArray())
+            {
+                if (!HasExactProperties(
+                        value,
+                        "sequence",
+                        "timeRange",
+                        "description",
+                        "prompt") ||
+                    !TryGetInt32(value, "sequence", out int sequence) ||
+                    !TryGetString(value, "timeRange", out string timeRange) ||
+                    !TryGetString(value, "description", out string description) ||
+                    !TryGetString(value, "prompt", out string prompt))
+                {
+                    return null;
+                }
+
+                candidates.Add(new ShotDraftDto(
+                    sequence,
+                    timeRange,
+                    description,
+                    prompt));
+            }
+
+            if (ProjectWorkspaceValidation.ValidateShots(
+                    candidates,
+                    out IReadOnlyList<ShotDraftDto> shots,
+                    expectedDurationSeconds) is not null)
+            {
+                return null;
+            }
+
+            HashSet<Guid> expectedIds = referenceAssets
+                .Select(value => value.Id)
+                .ToHashSet();
+            Dictionary<Guid, IReadOnlyList<int>> mappings = [];
+
+            foreach (JsonElement value in mappingValues.EnumerateArray())
+            {
+                if (!HasExactProperties(
+                        value,
+                        "referenceAssetId",
+                        "sourceShotSequences") ||
+                    !TryGetString(
+                        value,
+                        "referenceAssetId",
+                        out string assetIdText) ||
+                    !Guid.TryParse(assetIdText, out Guid assetId) ||
+                    !expectedIds.Contains(assetId) ||
+                    mappings.ContainsKey(assetId) ||
+                    !TryGetInt32Array(
+                        value,
+                        "sourceShotSequences",
+                        out IReadOnlyList<int> sourceSequences) ||
+                    !ShotSequencesAreValid(sourceSequences, shots.Count))
+                {
+                    return null;
+                }
+
+                mappings.Add(
+                    assetId,
+                    Array.AsReadOnly(sourceSequences.ToArray()));
+            }
+
+            if (mappings.Count != expectedIds.Count)
+            {
+                return null;
+            }
+
+            return new ShotBreakdownWithReferencesDto(shots, mappings);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static bool ShotSequencesAreValid(
+        IReadOnlyList<int> values,
+        int shotCount)
+    {
+        int previous = 0;
+        for (int index = 0; index < values.Count; index++)
+        {
+            int value = values[index];
+            if (value <= 0 || value > shotCount ||
+                (index > 0 && value <= previous))
+            {
+                return false;
+            }
+
+            previous = value;
+        }
+
+        return true;
+    }
+
     private static ShotDraftDto? ParseShotRevision(
         string content,
         ScriptDraftDto script,
@@ -841,6 +989,106 @@ public sealed class OpenAiCompatibleProjectAgent :
                     shots,
                     out IReadOnlyList<ReferenceAssetPromptDto> validated) is null
                 ? validated[targetIndex]
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static IReadOnlyList<ReferenceAssetPromptDto>?
+        ParseReferenceAssetStageRevision(
+            string content,
+            IReadOnlyList<ReferenceAssetPromptDto> currentAssets)
+    {
+        try
+        {
+            using JsonDocument document = ParseDocument(content);
+            JsonElement root = document.RootElement;
+
+            if (!HasExactProperties(root, "referenceAssets") ||
+                !root.TryGetProperty(
+                    "referenceAssets",
+                    out JsonElement values) ||
+                values.ValueKind != JsonValueKind.Array)
+            {
+                return null;
+            }
+
+            Dictionary<Guid, ReferenceAssetPromptDto> existing =
+                currentAssets.ToDictionary(value => value.Id);
+            HashSet<Guid> usedExistingIds = [];
+            List<ReferenceAssetPromptDto> candidates = [];
+
+            foreach (JsonElement value in values.EnumerateArray())
+            {
+                if (!HasExactProperties(
+                        value,
+                        "id",
+                        "sequence",
+                        "kind",
+                        "name",
+                        "description",
+                        "sourceShotSequences",
+                        "prompt") ||
+                    !TryGetInt32(value, "sequence", out int sequence) ||
+                    !TryGetString(value, "kind", out string kindText) ||
+                    !TryParseReferenceAssetKind(
+                        kindText,
+                        out ReferenceAssetKind kind) ||
+                    !TryGetString(value, "name", out string name) ||
+                    !TryGetString(
+                        value,
+                        "description",
+                        out string description) ||
+                    !TryGetInt32Array(
+                        value,
+                        "sourceShotSequences",
+                        out IReadOnlyList<int> sourceShotSequences) ||
+                    sourceShotSequences.Count != 0 ||
+                    !TryGetString(value, "prompt", out string prompt))
+                {
+                    return null;
+                }
+
+                JsonElement idElement = value.GetProperty("id");
+                Guid id;
+                IReadOnlyList<ReferenceImageAttachmentDto> images;
+
+                if (idElement.ValueKind == JsonValueKind.Null)
+                {
+                    id = Guid.NewGuid();
+                    images = Array.Empty<ReferenceImageAttachmentDto>();
+                }
+                else if (idElement.ValueKind == JsonValueKind.String &&
+                    Guid.TryParse(idElement.GetString(), out id) &&
+                    existing.TryGetValue(id, out ReferenceAssetPromptDto? old) &&
+                    usedExistingIds.Add(id))
+                {
+                    images = old.ReferenceImages;
+                }
+                else
+                {
+                    return null;
+                }
+
+                candidates.Add(new ReferenceAssetPromptDto(
+                    id,
+                    sequence,
+                    kind,
+                    name,
+                    description,
+                    Array.Empty<int>(),
+                    prompt,
+                    images));
+            }
+
+            return ProjectWorkspaceValidation.ValidateReferenceAssets(
+                    candidates,
+                    Array.Empty<ShotDraftDto>(),
+                    out IReadOnlyList<ReferenceAssetPromptDto> validated) is null
+                ? validated
                 : null;
         }
         catch (JsonException)
@@ -1093,6 +1341,7 @@ public sealed class OpenAiCompatibleProjectAgent :
         foreach (ReferenceAssetPromptDto referenceAsset in referenceAssets)
         {
             writer.WriteStartObject();
+            writer.WriteString("id", referenceAsset.Id);
             writer.WriteNumber("sequence", referenceAsset.Sequence);
             writer.WriteString(
                 "kind",
@@ -1121,6 +1370,7 @@ public sealed class OpenAiCompatibleProjectAgent :
         ReferenceAssetPromptDto referenceAsset)
     {
         writer.WriteStartObject(propertyName);
+        writer.WriteString("id", referenceAsset.Id);
         writer.WriteNumber("sequence", referenceAsset.Sequence);
         writer.WriteString(
             "kind",

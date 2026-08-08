@@ -86,7 +86,8 @@ public sealed partial class InMemoryProjectWorkspaceService :
             {
                 if (command.Stage != current.Stage ||
                     command.IsScriptFrozen != current.IsScriptFrozen ||
-                    command.AreShotsFrozen != current.AreShotsFrozen)
+                    command.AreReferenceAssetsFrozen !=
+                        current.AreReferenceAssetsFrozen)
                 {
                     return Failure(
                         current,
@@ -131,7 +132,7 @@ public sealed partial class InMemoryProjectWorkspaceService :
                         candidate.Script = command.Script;
                         break;
 
-                    case ProjectWorkspaceStage.ShotDraft:
+                    case ProjectWorkspaceStage.ReferenceAssetsDraft:
                         if (!string.Equals(
                                 commandBrief,
                                 current.Brief,
@@ -141,29 +142,9 @@ public sealed partial class InMemoryProjectWorkspaceService :
                             !ProjectWorkspaceValidation.ScriptEquals(
                                 current.Script,
                                 command.Script) ||
-                            commandAssets.Count != 0)
+                            commandShots.Count != 0)
                         {
                             return Failure(current, UpstreamFrozen("Script"));
-                        }
-
-                        candidate.SetShots(commandShots);
-                        break;
-
-                    case ProjectWorkspaceStage.ReferenceAssetsReady:
-                        if (!string.Equals(
-                                commandBrief,
-                                current.Brief,
-                                StringComparison.Ordinal) ||
-                            current.Script is null ||
-                            command.Script is null ||
-                            !ProjectWorkspaceValidation.ScriptEquals(
-                                current.Script,
-                                command.Script) ||
-                            !ProjectWorkspaceValidation.ShotsEqual(
-                                current.Shots,
-                                commandShots))
-                        {
-                            return Failure(current, UpstreamFrozen("Shots"));
                         }
 
                         if (!CanSaveReferenceAssetDraft(
@@ -174,10 +155,32 @@ public sealed partial class InMemoryProjectWorkspaceService :
                                 current,
                                 Error(
                                     ProjectWorkspaceErrorCode.InvalidReferenceAssets,
-                                    "参考图设定的标识、来源镜头和参考图附件不能通过普通草稿保存修改。"));
+                                    "参考图设定的标识、镜头关联和参考图附件不能通过普通草稿保存修改。"));
                         }
 
                         candidate.SetReferenceAssets(commandAssets);
+                        break;
+
+                    case ProjectWorkspaceStage.ShotDraft:
+                        if (!string.Equals(
+                                commandBrief,
+                                current.Brief,
+                                StringComparison.Ordinal) ||
+                            current.Script is null ||
+                            command.Script is null ||
+                            !ProjectWorkspaceValidation.ScriptEquals(
+                                current.Script,
+                                command.Script) ||
+                            !ProjectWorkspaceValidation.ReferenceAssetsEqual(
+                                current.ReferenceAssets,
+                                commandAssets))
+                        {
+                            return Failure(
+                                current,
+                                UpstreamFrozen("ReferenceAssets"));
+                        }
+
+                        candidate.SetShots(commandShots);
                         break;
 
                     default:
@@ -216,11 +219,14 @@ public sealed partial class InMemoryProjectWorkspaceService :
                 command.Brief,
                 out string brief);
 
-        if (idError is not null || briefError is not null)
+        if (idError is not null || briefError is not null ||
+            command.ExpectedWorkspaceRevision < 0)
         {
             return FailureForProjectAsync(
                 command.ProjectId,
-                idError ?? briefError!,
+                idError ?? briefError ?? Error(
+                    ProjectWorkspaceErrorCode.InvalidRevisionRequest,
+                    "工作台版本无效。"),
                 cancellationToken);
         }
 
@@ -234,6 +240,16 @@ public sealed partial class InMemoryProjectWorkspaceService :
                     return Failure(
                         current,
                         InvalidStage("当前阶段不能生成新剧本。"));
+                }
+
+                if (current.WorkspaceRevision !=
+                    command.ExpectedWorkspaceRevision)
+                {
+                    return Failure(
+                        current,
+                        Error(
+                            ProjectWorkspaceErrorCode.WorkspaceChanged,
+                            "工作台已发生变化，请查看最新内容后重试。"));
                 }
 
                 WorkspaceState candidate = current.Clone();
@@ -260,7 +276,7 @@ public sealed partial class InMemoryProjectWorkspaceService :
                 candidate.Shots.Clear();
                 candidate.ReferenceAssets.Clear();
                 candidate.IsScriptFrozen = false;
-                candidate.AreShotsFrozen = false;
+                candidate.AreReferenceAssetsFrozen = false;
 
                 if (ProjectWorkspaceValidation.ValidateWorkspace(
                         candidate.CreateSnapshot(),
@@ -279,8 +295,8 @@ public sealed partial class InMemoryProjectWorkspaceService :
             cancellationToken);
     }
 
-    public Task<ProjectWorkspaceResult> GenerateShotBreakdownAsync(
-        GenerateShotBreakdownCommand command,
+    public Task<ProjectWorkspaceResult> GenerateReferenceAssetsAsync(
+        GenerateReferenceAssetsCommand command,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(command);
@@ -289,14 +305,17 @@ public sealed partial class InMemoryProjectWorkspaceService :
             ProjectWorkspaceValidation.ValidateProjectId(command.ProjectId);
         ProjectWorkspaceError? scriptError =
             ProjectWorkspaceValidation.ValidateScript(
-                command.CurrentDraft,
+                command.CurrentScript,
                 out ScriptDraftDto? currentDraft);
 
-        if (idError is not null || scriptError is not null)
+        if (idError is not null || scriptError is not null ||
+            command.ExpectedWorkspaceRevision < 0)
         {
             return FailureForProjectAsync(
                 command.ProjectId,
-                idError ?? scriptError!,
+                idError ?? scriptError ?? Error(
+                    ProjectWorkspaceErrorCode.InvalidRevisionRequest,
+                    "工作台版本无效。"),
                 cancellationToken);
         }
 
@@ -307,113 +326,31 @@ public sealed partial class InMemoryProjectWorkspaceService :
                 if (current.Stage != ProjectWorkspaceStage.ScriptDraft ||
                     current.Script is null ||
                     current.IsScriptFrozen ||
-                    current.Shots.Count != 0)
+                    current.Shots.Count != 0 ||
+                    current.ReferenceAssets.Count != 0)
                 {
                     return Failure(
                         current,
-                        InvalidStage("当前剧本尚不能拆分镜头。"));
+                        InvalidStage("当前剧本尚不能生成参考图设定。"));
+                }
+
+                if (current.WorkspaceRevision !=
+                    command.ExpectedWorkspaceRevision)
+                {
+                    return Failure(
+                        current,
+                        Error(
+                            ProjectWorkspaceErrorCode.WorkspaceChanged,
+                            "工作台已发生变化，请查看最新内容后重试。"));
                 }
 
                 WorkspaceState candidate = current.Clone();
                 candidate.Script = currentDraft;
 
-                ProjectContentAgentResult<IReadOnlyList<ShotDraftDto>>
-                    agentResult = await _agent.GenerateShotBreakdownAsync(
-                        currentDraft!,
-                        command.ModelRequest,
-                        token).ConfigureAwait(false);
-
-                if (!agentResult.IsSuccess ||
-                    agentResult.Value is not IReadOnlyList<ShotDraftDto> generated)
-                {
-                    return Failure(
-                        candidate,
-                        MapAgentError(
-                            agentResult.Failure,
-                            command.ModelRequest));
-                }
-
-                ProjectWorkspaceError? generatedError =
-                    ProjectWorkspaceValidation.ValidateShots(
-                        generated,
-                        out IReadOnlyList<ShotDraftDto> validated,
-                        currentDraft!.DurationSeconds);
-
-                if (generatedError is not null)
-                {
-                    return Failure(
-                        current,
-                        InvalidAgentResponse(
-                            "模型返回的分镜无法保存为有效工作台。"));
-                }
-
-                candidate.Stage = ProjectWorkspaceStage.ShotDraft;
-                candidate.SetShots(validated);
-                candidate.IsScriptFrozen = true;
-                candidate.ReferenceAssets.Clear();
-                candidate.AreShotsFrozen = false;
-                await PersistAsync(document, candidate, token)
-                    .ConfigureAwait(false);
-                return Success(candidate);
-            },
-            cancellationToken);
-    }
-
-    public Task<ProjectWorkspaceResult> GenerateReferenceAssetsAsync(
-        GenerateReferenceAssetsCommand command,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(command);
-
-        ProjectWorkspaceError? idError =
-            ProjectWorkspaceValidation.ValidateProjectId(command.ProjectId);
-        ProjectWorkspaceError? shotsError =
-            ProjectWorkspaceValidation.ValidateShots(
-                command.CurrentShots,
-                out IReadOnlyList<ShotDraftDto> currentShots);
-
-        if (idError is not null || shotsError is not null)
-        {
-            return FailureForProjectAsync(
-                command.ProjectId,
-                idError ?? shotsError!,
-                cancellationToken);
-        }
-
-        return ExecuteForProjectAsync(
-            command.ProjectId,
-            async (document, current, token) =>
-            {
-                if (current.Stage != ProjectWorkspaceStage.ShotDraft ||
-                    current.Script is null ||
-                    !current.IsScriptFrozen ||
-                    current.AreShotsFrozen ||
-                    current.Shots.Count == 0)
-                {
-                    return Failure(
-                        current,
-                        InvalidStage("当前分镜尚不能生成参考图设定。"));
-                }
-
-                ProjectWorkspaceError? timelineError =
-                    ProjectWorkspaceValidation.ValidateShots(
-                        currentShots,
-                        out IReadOnlyList<ShotDraftDto> timelineValidated,
-                        current.Script.DurationSeconds);
-
-                if (timelineError is not null)
-                {
-                    return Failure(current, timelineError);
-                }
-
-                WorkspaceState candidate = current.Clone();
-                candidate.SetShots(timelineValidated);
-
                 ProjectContentAgentResult<IReadOnlyList<ReferenceAssetPromptDto>>
                     agentResult = await _agent.GenerateReferenceAssetsAsync(
                         current.Brief,
-                        current.Script,
-                        timelineValidated,
+                        currentDraft!,
                         command.ModelRequest,
                         token).ConfigureAwait(false);
 
@@ -429,21 +366,22 @@ public sealed partial class InMemoryProjectWorkspaceService :
                 }
 
                 if (generated.Any(value =>
-                        value.ReferenceImages.Count != 0))
+                        value.ReferenceImages.Count != 0 ||
+                        value.SourceShotSequences.Count != 0))
                 {
                     return Failure(
                         current,
                         InvalidAgentResponse(
-                            "模型生成的参考图设定不能携带本地附件。"));
+                            "模型生成的参考图设定不能携带镜头关联或本地附件。"));
                 }
 
-                ProjectWorkspaceError? assetError =
+                ProjectWorkspaceError? generatedError =
                     ProjectWorkspaceValidation.ValidateReferenceAssets(
                         generated,
-                        timelineValidated,
+                        Array.Empty<ShotDraftDto>(),
                         out IReadOnlyList<ReferenceAssetPromptDto> validated);
 
-                if (assetError is not null)
+                if (generatedError is not null)
                 {
                     return Failure(
                         current,
@@ -451,10 +389,136 @@ public sealed partial class InMemoryProjectWorkspaceService :
                             "模型返回的参考图设定无法保存为有效工作台。"));
                 }
 
-                candidate.Stage =
-                    ProjectWorkspaceStage.ReferenceAssetsReady;
+                candidate.Stage = ProjectWorkspaceStage.ReferenceAssetsDraft;
                 candidate.SetReferenceAssets(validated);
-                candidate.AreShotsFrozen = true;
+                candidate.IsScriptFrozen = true;
+                candidate.Shots.Clear();
+                candidate.AreReferenceAssetsFrozen = false;
+                await PersistAsync(document, candidate, token)
+                    .ConfigureAwait(false);
+                return Success(candidate);
+            },
+            cancellationToken);
+    }
+
+    public Task<ProjectWorkspaceResult> GenerateShotBreakdownAsync(
+        GenerateShotBreakdownCommand command,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+
+        ProjectWorkspaceError? idError =
+            ProjectWorkspaceValidation.ValidateProjectId(command.ProjectId);
+        ProjectWorkspaceError? scriptError =
+            ProjectWorkspaceValidation.ValidateScript(
+                command.CurrentScript,
+                out ScriptDraftDto? currentDraft);
+        ProjectWorkspaceError? assetsError =
+            ProjectWorkspaceValidation.ValidateReferenceAssets(
+                command.CurrentReferenceAssets,
+                Array.Empty<ShotDraftDto>(),
+                out IReadOnlyList<ReferenceAssetPromptDto> currentAssets);
+
+        if (idError is not null || scriptError is not null ||
+            assetsError is not null ||
+            command.ExpectedWorkspaceRevision < 0)
+        {
+            return FailureForProjectAsync(
+                command.ProjectId,
+                idError ?? scriptError ?? assetsError ?? Error(
+                    ProjectWorkspaceErrorCode.InvalidRevisionRequest,
+                    "工作台版本无效。"),
+                cancellationToken);
+        }
+
+        return ExecuteForProjectAsync(
+            command.ProjectId,
+            async (document, current, token) =>
+            {
+                if (current.Stage !=
+                        ProjectWorkspaceStage.ReferenceAssetsDraft ||
+                    current.Script is null ||
+                    !current.IsScriptFrozen ||
+                    current.AreReferenceAssetsFrozen ||
+                    current.Shots.Count != 0)
+                {
+                    return Failure(
+                        current,
+                        InvalidStage("当前参考图设定尚不能生成分镜。"));
+                }
+
+                if (current.WorkspaceRevision !=
+                    command.ExpectedWorkspaceRevision)
+                {
+                    return Failure(
+                        current,
+                        Error(
+                            ProjectWorkspaceErrorCode.WorkspaceChanged,
+                            "工作台已发生变化，请查看最新内容后重试。"));
+                }
+
+                if (!ProjectWorkspaceValidation.ScriptEquals(
+                        current.Script,
+                        currentDraft!) ||
+                    !CanSaveReferenceAssetDraft(
+                        current.ReferenceAssets,
+                        currentAssets))
+                {
+                    return Failure(
+                        current,
+                        Error(
+                            ProjectWorkspaceErrorCode.WorkspaceChanged,
+                            "用于生成分镜的剧本或参考图设定已发生变化。"));
+                }
+
+                WorkspaceState candidate = current.Clone();
+                candidate.SetReferenceAssets(currentAssets);
+
+                ProjectContentAgentResult<ShotBreakdownWithReferencesDto>
+                    agentResult = await _agent.GenerateShotBreakdownAsync(
+                        currentDraft!,
+                        currentAssets,
+                        command.ModelRequest,
+                        token).ConfigureAwait(false);
+
+                if (!agentResult.IsSuccess ||
+                    agentResult.Value is not ShotBreakdownWithReferencesDto generated)
+                {
+                    return Failure(
+                        candidate,
+                        MapAgentError(
+                            agentResult.Failure,
+                            command.ModelRequest));
+                }
+
+                ProjectWorkspaceError? shotError =
+                    ProjectWorkspaceValidation.ValidateShots(
+                        generated.Shots,
+                        out IReadOnlyList<ShotDraftDto> validatedShots,
+                        currentDraft!.DurationSeconds);
+                IReadOnlyList<ReferenceAssetPromptDto> mappedAssets =
+                    MapReferenceAssetShotSequences(
+                        currentAssets,
+                        generated.ReferenceAssetShotSequences);
+                ProjectWorkspaceError? assetError =
+                    ProjectWorkspaceValidation.ValidateReferenceAssets(
+                        mappedAssets,
+                        validatedShots,
+                        out IReadOnlyList<ReferenceAssetPromptDto>
+                            validatedAssets);
+
+                if (shotError is not null || assetError is not null)
+                {
+                    return Failure(
+                        current,
+                        InvalidAgentResponse(
+                            "模型返回的分镜或参考图引用映射无法保存为有效工作台。"));
+                }
+
+                candidate.Stage = ProjectWorkspaceStage.ShotDraft;
+                candidate.SetShots(validatedShots);
+                candidate.SetReferenceAssets(validatedAssets);
+                candidate.AreReferenceAssetsFrozen = true;
                 await PersistAsync(document, candidate, token)
                     .ConfigureAwait(false);
                 return Success(candidate);
@@ -497,8 +561,9 @@ public sealed partial class InMemoryProjectWorkspaceService :
             command.ProjectId,
             async (document, current, token) =>
             {
-                if (current.Stage !=
-                        ProjectWorkspaceStage.ReferenceAssetsReady)
+                if (current.Stage is not (
+                        ProjectWorkspaceStage.ReferenceAssetsDraft or
+                        ProjectWorkspaceStage.ShotDraft))
                 {
                     return Failure(
                         current,
@@ -607,8 +672,9 @@ public sealed partial class InMemoryProjectWorkspaceService :
             command.ProjectId,
             async (document, current, token) =>
             {
-                if (current.Stage !=
-                        ProjectWorkspaceStage.ReferenceAssetsReady)
+                if (current.Stage is not (
+                        ProjectWorkspaceStage.ReferenceAssetsDraft or
+                        ProjectWorkspaceStage.ShotDraft))
                 {
                     return Failure(
                         current,
@@ -713,29 +779,37 @@ public sealed partial class InMemoryProjectWorkspaceService :
                 {
                     case ProjectWorkspaceReopenTarget.Script
                         when (current.Stage is
-                            ProjectWorkspaceStage.ShotDraft or
-                            ProjectWorkspaceStage.ReferenceAssetsReady) &&
+                            ProjectWorkspaceStage.ReferenceAssetsDraft or
+                            ProjectWorkspaceStage.ShotDraft) &&
                             current.Script is not null:
-                        clearsReferenceAssets =
-                            current.Stage ==
-                                ProjectWorkspaceStage.ReferenceAssetsReady;
+                        clearsReferenceAssets = true;
                         candidate.Stage = ProjectWorkspaceStage.ScriptDraft;
                         candidate.Shots.Clear();
                         candidate.ReferenceAssets.Clear();
                         candidate.IsScriptFrozen = false;
-                        candidate.AreShotsFrozen = false;
+                        candidate.AreReferenceAssetsFrozen = false;
                         break;
 
-                    case ProjectWorkspaceReopenTarget.Shots
-                        when current.Stage ==
-                            ProjectWorkspaceStage.ReferenceAssetsReady &&
+                    case ProjectWorkspaceReopenTarget.ReferenceAssets
+                        when current.Stage == ProjectWorkspaceStage.ShotDraft &&
                             current.Script is not null &&
                             current.Shots.Count > 0:
-                        clearsReferenceAssets = true;
-                        candidate.Stage = ProjectWorkspaceStage.ShotDraft;
-                        candidate.ReferenceAssets.Clear();
+                        candidate.Stage =
+                            ProjectWorkspaceStage.ReferenceAssetsDraft;
+                        candidate.Shots.Clear();
+                        candidate.SetReferenceAssets(
+                            candidate.ReferenceAssets.Select(value =>
+                                new ReferenceAssetPromptDto(
+                                    value.Id,
+                                    value.Sequence,
+                                    value.Kind,
+                                    value.Name,
+                                    value.Description,
+                                    Array.Empty<int>(),
+                                    value.Prompt,
+                                    value.ReferenceImages)).ToArray());
                         candidate.IsScriptFrozen = true;
-                        candidate.AreShotsFrozen = false;
+                        candidate.AreReferenceAssetsFrozen = false;
                         break;
 
                     default:
@@ -934,6 +1008,29 @@ public sealed partial class InMemoryProjectWorkspaceService :
         }
 
         return true;
+    }
+
+    private static IReadOnlyList<ReferenceAssetPromptDto>
+        MapReferenceAssetShotSequences(
+            IReadOnlyList<ReferenceAssetPromptDto> assets,
+            IReadOnlyDictionary<Guid, IReadOnlyList<int>> mappings)
+    {
+        if (mappings.Count != assets.Count ||
+            assets.Any(asset => !mappings.ContainsKey(asset.Id)))
+        {
+            return Array.Empty<ReferenceAssetPromptDto>();
+        }
+
+        return Array.AsReadOnly(assets.Select(asset =>
+            new ReferenceAssetPromptDto(
+                asset.Id,
+                asset.Sequence,
+                asset.Kind,
+                asset.Name,
+                asset.Description,
+                mappings[asset.Id],
+                asset.Prompt,
+                asset.ReferenceImages)).ToArray());
     }
 
     private static bool ReferenceAssetImmutableFieldsEqual(
@@ -1165,7 +1262,7 @@ public sealed partial class InMemoryProjectWorkspaceService :
 
         public bool IsScriptFrozen { get; set; }
 
-        public bool AreShotsFrozen { get; set; }
+        public bool AreReferenceAssetsFrozen { get; set; }
 
         public long WorkspaceRevision { get; set; }
 
@@ -1188,7 +1285,8 @@ public sealed partial class InMemoryProjectWorkspaceService :
                         workspace.Script.DurationSeconds,
                         workspace.Script.Content),
                 IsScriptFrozen = workspace.IsScriptFrozen,
-                AreShotsFrozen = workspace.AreShotsFrozen,
+                AreReferenceAssetsFrozen =
+                    workspace.AreReferenceAssetsFrozen,
                 WorkspaceRevision = workspace.WorkspaceRevision
             };
 
@@ -1247,7 +1345,7 @@ public sealed partial class InMemoryProjectWorkspaceService :
                         .Select(value => CopyReferenceAsset(value))
                         .ToArray()),
                 IsScriptFrozen,
-                AreShotsFrozen,
+                AreReferenceAssetsFrozen,
                 WorkspaceRevision);
         }
     }
