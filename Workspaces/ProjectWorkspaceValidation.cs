@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 
 namespace AIPromptManager.Workspaces;
 
@@ -132,6 +133,123 @@ internal static class ProjectWorkspaceValidation
 
         validated = Array.AsReadOnly(copies);
         return null;
+    }
+
+    public static ProjectWorkspaceError?
+        ValidateVideoGenerationMaxDuration(
+            int? value,
+            bool required,
+            out int? validated)
+    {
+        validated = null;
+
+        if (value is null)
+        {
+            return required
+                ? Error(
+                    ProjectWorkspaceErrorCode
+                        .InvalidVideoGenerationMaxDuration,
+                    nameof(ProjectWorkspaceDto
+                        .MaxVideoGenerationDurationSeconds),
+                    "生成视频前必须设置单段最大时长。")
+                : null;
+        }
+
+        if (value is < VideoGenerationRules.MinDurationSeconds or
+            > VideoGenerationRules.MaxDurationSeconds)
+        {
+            return Error(
+                ProjectWorkspaceErrorCode
+                    .InvalidVideoGenerationMaxDuration,
+                nameof(ProjectWorkspaceDto
+                    .MaxVideoGenerationDurationSeconds),
+                "单段最大时长必须是 1 到 600 秒之间的整数。");
+        }
+
+        validated = value;
+        return null;
+    }
+
+    public static ProjectWorkspaceError? ValidateSegments(
+        Guid projectId,
+        IReadOnlyList<SegmentDraftDto>? values,
+        IReadOnlyList<ShotDraftDto> sourceShots,
+        IReadOnlyList<ReferenceAssetPromptDto> referenceAssets,
+        int maxDurationSeconds,
+        out IReadOnlyList<SegmentDraftDto> validated)
+    {
+        validated = Array.Empty<SegmentDraftDto>();
+
+        if (values is null || values.Count == 0)
+        {
+            return InvalidSegments();
+        }
+
+        IReadOnlyList<SegmentDraftDto> expected;
+
+        try
+        {
+            expected = SegmentPartitioner.Partition(
+                projectId,
+                sourceShots,
+                referenceAssets,
+                maxDurationSeconds);
+        }
+        catch (Exception exception)
+            when (exception is ArgumentException or InvalidOperationException)
+        {
+            return InvalidSegments();
+        }
+
+        if (values.Count != expected.Count)
+        {
+            return InvalidSegments();
+        }
+
+        SegmentDraftDto[] copies = new SegmentDraftDto[values.Count];
+
+        for (int index = 0; index < values.Count; index++)
+        {
+            SegmentDraftDto? value = values[index];
+            SegmentDraftDto plan = expected[index];
+
+            if (value is null ||
+                !SegmentStructureEquals(value, plan) ||
+                value.DurationSeconds <= 0 ||
+                value.DurationSeconds > maxDurationSeconds ||
+                !IsRequiredText(
+                    value.GenerationDescription,
+                    MaxDescriptionLength) ||
+                !IsRequiredText(
+                    value.CameraStylePrompt,
+                    MaxPromptLength))
+            {
+                return InvalidSegments(index);
+            }
+
+            copies[index] = CopySegment(value);
+        }
+
+        validated = Array.AsReadOnly(copies);
+        return null;
+    }
+
+    public static ProjectWorkspaceError? ValidateSegmentContent(
+        string? generationDescription,
+        string? cameraStylePrompt,
+        out string validatedGenerationDescription,
+        out string validatedCameraStylePrompt)
+    {
+        validatedGenerationDescription = generationDescription ??
+            string.Empty;
+        validatedCameraStylePrompt = cameraStylePrompt ?? string.Empty;
+
+        return IsRequiredText(
+                validatedGenerationDescription,
+                MaxDescriptionLength) &&
+            IsRequiredText(validatedCameraStylePrompt, MaxPromptLength)
+                ? null
+                : InvalidSegments();
     }
 
     public static ProjectWorkspaceError? ValidateReferenceAssets(
@@ -426,7 +544,8 @@ internal static class ProjectWorkspaceValidation
             value.Kind,
             value.ShotSequence,
             value.ReferenceAssetId,
-            value.LabelSnapshot);
+            value.LabelSnapshot,
+            value.SegmentId);
         return null;
     }
 
@@ -450,7 +569,8 @@ internal static class ProjectWorkspaceValidation
             value.WorkspaceRevision < 0 ||
             value.Brief is null ||
             value.Shots is null ||
-            value.ReferenceAssets is null)
+            value.ReferenceAssets is null ||
+            value.Segments is null)
         {
             return idError ?? Error(
                 ProjectWorkspaceErrorCode.StorageCorrupted,
@@ -472,6 +592,18 @@ internal static class ProjectWorkspaceValidation
         IReadOnlyList<ShotDraftDto> shots = Array.Empty<ShotDraftDto>();
         IReadOnlyList<ReferenceAssetPromptDto> referenceAssets =
             Array.Empty<ReferenceAssetPromptDto>();
+        IReadOnlyList<SegmentDraftDto> segments =
+            Array.Empty<SegmentDraftDto>();
+        ProjectWorkspaceError? maxDurationError =
+            ValidateVideoGenerationMaxDuration(
+                value.MaxVideoGenerationDurationSeconds,
+                value.Stage == ProjectWorkspaceStage.SegmentDraft,
+                out int? maxDuration);
+
+        if (maxDurationError is not null)
+        {
+            return maxDurationError;
+        }
 
         if (value.Stage != ProjectWorkspaceStage.Brief)
         {
@@ -484,7 +616,9 @@ internal static class ProjectWorkspaceValidation
             }
         }
 
-        if (value.Stage == ProjectWorkspaceStage.ShotDraft)
+        if (value.Stage is
+            ProjectWorkspaceStage.ShotDraft or
+            ProjectWorkspaceStage.SegmentDraft)
         {
             ProjectWorkspaceError? shotsError = ValidateShots(
                 value.Shots,
@@ -499,7 +633,8 @@ internal static class ProjectWorkspaceValidation
 
         if (value.Stage is
             ProjectWorkspaceStage.ReferenceAssetsDraft or
-            ProjectWorkspaceStage.ShotDraft)
+            ProjectWorkspaceStage.ShotDraft or
+            ProjectWorkspaceStage.SegmentDraft)
         {
             ProjectWorkspaceError? referenceError = ValidateReferenceAssets(
                 value.ReferenceAssets,
@@ -512,26 +647,55 @@ internal static class ProjectWorkspaceValidation
             }
         }
 
+        if (value.Stage == ProjectWorkspaceStage.SegmentDraft)
+        {
+            ProjectWorkspaceError? segmentError = ValidateSegments(
+                value.ProjectId,
+                value.Segments,
+                shots,
+                referenceAssets,
+                maxDuration!.Value,
+                out segments);
+
+            if (segmentError is not null)
+            {
+                return segmentError;
+            }
+        }
+
         bool shapeIsValid = value.Stage switch
         {
             ProjectWorkspaceStage.Brief =>
                 value.Script is null &&
                 value.Shots.Count == 0 &&
                 value.ReferenceAssets.Count == 0 &&
+                value.Segments.Count == 0 &&
                 !value.IsScriptFrozen &&
-                !value.AreReferenceAssetsFrozen,
+                !value.AreReferenceAssetsFrozen &&
+                !value.AreShotsFrozen,
             ProjectWorkspaceStage.ScriptDraft =>
                 value.Shots.Count == 0 &&
                 value.ReferenceAssets.Count == 0 &&
+                value.Segments.Count == 0 &&
                 !value.IsScriptFrozen &&
-                !value.AreReferenceAssetsFrozen,
+                !value.AreReferenceAssetsFrozen &&
+                !value.AreShotsFrozen,
             ProjectWorkspaceStage.ReferenceAssetsDraft =>
                 value.Shots.Count == 0 &&
+                value.Segments.Count == 0 &&
                 value.IsScriptFrozen &&
-                !value.AreReferenceAssetsFrozen,
+                !value.AreReferenceAssetsFrozen &&
+                !value.AreShotsFrozen,
             ProjectWorkspaceStage.ShotDraft =>
                 value.IsScriptFrozen &&
-                value.AreReferenceAssetsFrozen,
+                value.AreReferenceAssetsFrozen &&
+                value.Segments.Count == 0 &&
+                !value.AreShotsFrozen,
+            ProjectWorkspaceStage.SegmentDraft =>
+                value.IsScriptFrozen &&
+                value.AreReferenceAssetsFrozen &&
+                value.AreShotsFrozen &&
+                maxDuration is not null,
             _ => false
         };
 
@@ -550,8 +714,11 @@ internal static class ProjectWorkspaceValidation
             script,
             shots,
             referenceAssets,
+            maxDuration,
+            segments,
             value.IsScriptFrozen,
             value.AreReferenceAssetsFrozen,
+            value.AreShotsFrozen,
             value.WorkspaceRevision);
         return null;
     }
@@ -643,6 +810,76 @@ internal static class ProjectWorkspaceValidation
         return true;
     }
 
+    public static bool SegmentsEqual(
+        IReadOnlyList<SegmentDraftDto> left,
+        IReadOnlyList<SegmentDraftDto> right)
+    {
+        if (left.Count != right.Count)
+        {
+            return false;
+        }
+
+        for (int index = 0; index < left.Count; index++)
+        {
+            SegmentDraftDto leftValue = left[index];
+            SegmentDraftDto rightValue = right[index];
+
+            if (!SegmentStructureEquals(leftValue, rightValue) ||
+                !string.Equals(
+                    leftValue.GenerationDescription,
+                    rightValue.GenerationDescription,
+                    StringComparison.Ordinal) ||
+                !string.Equals(
+                    leftValue.CameraStylePrompt,
+                    rightValue.CameraStylePrompt,
+                    StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    public static bool SegmentStructureEquals(
+        SegmentDraftDto left,
+        SegmentDraftDto right)
+    {
+        if (left.Id != right.Id ||
+            left.Sequence != right.Sequence ||
+            left.StartSeconds != right.StartSeconds ||
+            left.EndSeconds != right.EndSeconds ||
+            left.ShotSlices.Count != right.ShotSlices.Count ||
+            left.ReferenceAssetIds.Count != right.ReferenceAssetIds.Count)
+        {
+            return false;
+        }
+
+        for (int index = 0; index < left.ShotSlices.Count; index++)
+        {
+            SegmentShotSliceDto leftSlice = left.ShotSlices[index];
+            SegmentShotSliceDto rightSlice = right.ShotSlices[index];
+
+            if (leftSlice.ShotSequence != rightSlice.ShotSequence ||
+                leftSlice.StartSeconds != rightSlice.StartSeconds ||
+                leftSlice.EndSeconds != rightSlice.EndSeconds)
+            {
+                return false;
+            }
+        }
+
+        for (int index = 0; index < left.ReferenceAssetIds.Count; index++)
+        {
+            if (left.ReferenceAssetIds[index] !=
+                right.ReferenceAssetIds[index])
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     public static bool WorkspaceContentEquals(
         ProjectWorkspaceDto left,
         ProjectWorkspaceDto right)
@@ -660,9 +897,13 @@ internal static class ProjectWorkspaceValidation
             ReferenceAssetsEqual(
                 left.ReferenceAssets,
                 right.ReferenceAssets) &&
+            left.MaxVideoGenerationDurationSeconds ==
+                right.MaxVideoGenerationDurationSeconds &&
+            SegmentsEqual(left.Segments, right.Segments) &&
             left.IsScriptFrozen == right.IsScriptFrozen &&
             left.AreReferenceAssetsFrozen ==
-                right.AreReferenceAssetsFrozen;
+                right.AreReferenceAssetsFrozen &&
+            left.AreShotsFrozen == right.AreShotsFrozen;
     }
 
     private static ProjectWorkspaceError? ValidateReferenceImages(
@@ -780,22 +1021,34 @@ internal static class ProjectWorkspaceValidation
             ProjectAgentTargetKind.Script or
             ProjectAgentTargetKind.ScriptStage or
             ProjectAgentTargetKind.ReferenceAssetStage or
-            ProjectAgentTargetKind.ShotStage)
+            ProjectAgentTargetKind.ShotStage or
+            ProjectAgentTargetKind.SegmentStage)
         {
             return value.ShotSequence is null &&
-                value.ReferenceAssetId is null;
+                value.ReferenceAssetId is null &&
+                value.SegmentId is null;
         }
 
         if (value.Kind == ProjectAgentTargetKind.Shot)
         {
             return value.ShotSequence is > 0 &&
-                value.ReferenceAssetId is null;
+                value.ReferenceAssetId is null &&
+                value.SegmentId is null;
+        }
+
+        if (value.Kind == ProjectAgentTargetKind.Segment)
+        {
+            return value.ShotSequence is null &&
+                value.ReferenceAssetId is null &&
+                value.SegmentId is Guid segmentId &&
+                segmentId != Guid.Empty;
         }
 
         return value.Kind == ProjectAgentTargetKind.ReferenceAsset &&
             value.ShotSequence is null &&
             value.ReferenceAssetId is Guid id &&
-            id != Guid.Empty;
+            id != Guid.Empty &&
+            value.SegmentId is null;
     }
 
     private static bool IsLeafFileName(string? value)
@@ -841,7 +1094,7 @@ internal static class ProjectWorkspaceValidation
         return true;
     }
 
-    private static bool TryParseShotTimeRange(
+    internal static bool TryParseShotTimeRange(
         string value,
         out decimal startSeconds,
         out decimal endSeconds)
@@ -936,6 +1189,36 @@ internal static class ProjectWorkspaceValidation
                 : $"{nameof(ReferenceAssetPromptDto)}[{assetIndex}]." +
                   nameof(ReferenceAssetPromptDto.ReferenceImages),
             "参考图附件标识、文件名、本地路径、大小或数量无效。") ;
+    }
+
+    private static SegmentDraftDto CopySegment(SegmentDraftDto value)
+    {
+        SegmentShotSliceDto[] slices = value.ShotSlices
+            .Select(slice => new SegmentShotSliceDto(
+                slice.ShotSequence,
+                slice.StartSeconds,
+                slice.EndSeconds))
+            .ToArray();
+
+        return new SegmentDraftDto(
+            value.Id,
+            value.Sequence,
+            value.StartSeconds,
+            value.EndSeconds,
+            value.GenerationDescription,
+            Array.AsReadOnly(slices),
+            value.CameraStylePrompt,
+            Array.AsReadOnly(value.ReferenceAssetIds.ToArray()));
+    }
+
+    private static ProjectWorkspaceError InvalidSegments(int? index = null)
+    {
+        return Error(
+            ProjectWorkspaceErrorCode.InvalidSegments,
+            index is int segmentIndex
+                ? $"{nameof(SegmentDraftDto)}[{segmentIndex}]"
+                : nameof(SegmentDraftDto),
+            "段落必须连续覆盖完整脚本、符合最大时长，并保留有效的镜头切片、引用与生成文本。");
     }
 
     private static ProjectWorkspaceError Error(

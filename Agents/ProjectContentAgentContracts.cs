@@ -73,3 +73,9 @@ internal sealed record ShotBreakdownWithReferencesDto(
     IReadOnlyList<ShotDraftDto> Shots,
     IReadOnlyDictionary<Guid, IReadOnlyList<int>>
         ReferenceAssetShotSequences);
+
+internal sealed record SegmentContentRevisionDto(
+    Guid Id,
+    int Sequence,
+    string GenerationDescription,
+    string CameraStylePrompt);

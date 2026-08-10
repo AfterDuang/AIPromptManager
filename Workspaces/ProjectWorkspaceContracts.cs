@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using AIPromptManager.Providers;
@@ -11,7 +12,8 @@ public enum ProjectWorkspaceStage
     Brief = 0,
     ScriptDraft = 1,
     ReferenceAssetsDraft = 2,
-    ShotDraft = 3
+    ShotDraft = 3,
+    SegmentDraft = 4
 }
 
 public enum ReferenceAssetKind
@@ -30,7 +32,14 @@ public enum ReferenceAssetKind
 public enum ProjectWorkspaceReopenTarget
 {
     Script = 0,
-    ReferenceAssets = 1
+    ReferenceAssets = 1,
+    Shots = 2
+}
+
+public static class VideoGenerationRules
+{
+    public const int MinDurationSeconds = 1;
+    public const int MaxDurationSeconds = 600;
 }
 
 public static class ReferenceImageRules
@@ -66,6 +75,24 @@ public sealed record ReferenceAssetPromptDto(
     string Prompt,
     IReadOnlyList<ReferenceImageAttachmentDto> ReferenceImages);
 
+public sealed record SegmentShotSliceDto(
+    int ShotSequence,
+    decimal StartSeconds,
+    decimal EndSeconds);
+
+public sealed record SegmentDraftDto(
+    Guid Id,
+    int Sequence,
+    decimal StartSeconds,
+    decimal EndSeconds,
+    string GenerationDescription,
+    IReadOnlyList<SegmentShotSliceDto> ShotSlices,
+    string CameraStylePrompt,
+    IReadOnlyList<Guid> ReferenceAssetIds)
+{
+    public decimal DurationSeconds => EndSeconds - StartSeconds;
+}
+
 public sealed record ProjectWorkspaceDto(
     Guid ProjectId,
     ProjectWorkspaceStage Stage,
@@ -73,8 +100,11 @@ public sealed record ProjectWorkspaceDto(
     ScriptDraftDto? Script,
     IReadOnlyList<ShotDraftDto> Shots,
     IReadOnlyList<ReferenceAssetPromptDto> ReferenceAssets,
+    int? MaxVideoGenerationDurationSeconds,
+    IReadOnlyList<SegmentDraftDto> Segments,
     bool IsScriptFrozen,
     bool AreReferenceAssetsFrozen,
+    bool AreShotsFrozen,
     long WorkspaceRevision);
 
 public sealed record SaveProjectWorkspaceDraftCommand(
@@ -84,8 +114,11 @@ public sealed record SaveProjectWorkspaceDraftCommand(
     ScriptDraftDto? Script,
     IReadOnlyList<ShotDraftDto>? Shots,
     IReadOnlyList<ReferenceAssetPromptDto>? ReferenceAssets,
+    int? MaxVideoGenerationDurationSeconds,
+    IReadOnlyList<SegmentDraftDto>? Segments,
     bool IsScriptFrozen,
-    bool AreReferenceAssetsFrozen);
+    bool AreReferenceAssetsFrozen,
+    bool AreShotsFrozen);
 
 public sealed record GenerateScriptCommand(
     Guid ProjectId,
@@ -106,6 +139,13 @@ public sealed record GenerateReferenceAssetsCommand(
     long ExpectedWorkspaceRevision,
     WorkbenchModelRequestSnapshot? ModelRequest = null);
 
+public sealed record GenerateSegmentBreakdownCommand(
+    Guid ProjectId,
+    IReadOnlyList<ShotDraftDto> CurrentShots,
+    int MaxVideoGenerationDurationSeconds,
+    long ExpectedWorkspaceRevision,
+    WorkbenchModelRequestSnapshot? ModelRequest = null);
+
 public sealed record ImportReferenceImagesCommand(
     Guid ProjectId,
     Guid ReferenceAssetId,
@@ -115,6 +155,15 @@ public sealed record RemoveReferenceImageCommand(
     Guid ProjectId,
     Guid ReferenceAssetId,
     Guid ReferenceImageId);
+
+/// <param name="Destination">
+/// 调用方持有并负责释放的可写流。可定位流会先归零并截断；不可定位流从当前位置写入。
+/// </param>
+public sealed record ExportReferenceImageCommand(
+    Guid ProjectId,
+    Guid ReferenceAssetId,
+    Guid ReferenceImageId,
+    Stream Destination);
 
 public sealed record ReopenProjectWorkspaceStageCommand(
     Guid ProjectId,
@@ -160,7 +209,10 @@ public enum ProjectWorkspaceErrorCode
     AgentProposalExpired,
     AgentProposalAlreadyResolved,
     AgentRequestInterrupted,
-    ReasoningOverrideUnsupported
+    ReasoningOverrideUnsupported,
+    InvalidVideoGenerationMaxDuration,
+    InvalidSegments,
+    SegmentNotFound
 }
 
 public sealed record ProjectWorkspaceError(
@@ -195,12 +247,20 @@ public interface IProjectWorkspaceService
         GenerateReferenceAssetsCommand command,
         CancellationToken cancellationToken = default);
 
+    Task<ProjectWorkspaceResult> GenerateSegmentBreakdownAsync(
+        GenerateSegmentBreakdownCommand command,
+        CancellationToken cancellationToken = default);
+
     Task<ProjectWorkspaceResult> ImportReferenceImagesAsync(
         ImportReferenceImagesCommand command,
         CancellationToken cancellationToken = default);
 
     Task<ProjectWorkspaceResult> RemoveReferenceImageAsync(
         RemoveReferenceImageCommand command,
+        CancellationToken cancellationToken = default);
+
+    Task<ProjectWorkspaceResult> ExportReferenceImageAsync(
+        ExportReferenceImageCommand command,
         CancellationToken cancellationToken = default);
 
     Task<ProjectWorkspaceResult> ReopenStageAsync(

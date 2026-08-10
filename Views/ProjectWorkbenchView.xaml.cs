@@ -9,10 +9,12 @@ using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
 using System;
 using System.Collections.Generic;
 using System.Collections.Specialized;
 using System.ComponentModel;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -39,12 +41,20 @@ public sealed partial class ProjectWorkbenchView : UserControl, IDisposable
     private const double CanvasDotMinimumViewportSpacing = 22;
     private const double CanvasDotRadius = 1.1;
     private const double CanvasDotMaximumFadeDistance = 160;
+    private const double PreviewOverlayViewportRatio = 0.8;
+    private const double PreviewOverlayHeaderHeight = 60;
+    private const double PreviewOverlayFooterHeight = 74;
+    private const double PreviewOverlayImageAreaPadding = 18;
+    private const double PreviewOverlayMinimumChromeWidth = 360;
+    private const double PreviewOverlayFallbackPixelWidth = 16;
+    private const double PreviewOverlayFallbackPixelHeight = 9;
 
     private readonly Window _ownerWindow;
     private readonly CancellationTokenSource _lifetimeCancellation = new();
     private readonly Dictionary<int, FrameworkElement> _shotCards = new();
     private readonly Dictionary<Guid, FrameworkElement> _referenceAssetCards =
         new();
+    private readonly Dictionary<Guid, FrameworkElement> _segmentCards = new();
     private PointerEventHandler? _workflowPointerWheelHandler;
     private DispatcherQueueTimer? _proposalExpirationTimer;
     private DispatcherQueueTimer? _canvasDotGridRefreshTimer;
@@ -57,10 +67,12 @@ public sealed partial class ProjectWorkbenchView : UserControl, IDisposable
     private bool _timerHandlersAttached;
     private bool _isFilePickerOpen;
     private bool _isRemoveImageDialogOpen;
-    private bool _isReferenceImagePreviewDialogOpen;
-    private IReadOnlyList<ReferenceImageAttachmentItemViewModel>
-        _previewImages = Array.Empty<ReferenceImageAttachmentItemViewModel>();
-    private int _previewImageIndex = -1;
+    private bool _isReferenceImagePreviewOverlayOpen;
+    private bool _isReferenceImageExportInProgress;
+    private ReferenceImageAttachmentItemViewModel? _previewImage;
+    private FrameworkElement? _previewReturnFocusElement;
+    private double _previewPixelWidth;
+    private double _previewPixelHeight;
     private ContentDialog? _activeReopenDialog;
     private bool _isVisibleLayoutRefreshQueued;
     private bool _isSpacePanKeyDown;
@@ -167,6 +179,7 @@ public sealed partial class ProjectWorkbenchView : UserControl, IDisposable
         ViewModel.ShotLanes.CollectionChanged += WorkflowCollection_Changed;
         ViewModel.ReferenceAssets.CollectionChanged +=
             WorkflowCollection_Changed;
+        ViewModel.Segments.CollectionChanged += WorkflowCollection_Changed;
         ViewModel.AgentConversationTurns.CollectionChanged +=
             AgentConversationTurns_CollectionChanged;
 
@@ -207,6 +220,7 @@ public sealed partial class ProjectWorkbenchView : UserControl, IDisposable
         ViewModel.ShotLanes.CollectionChanged -= WorkflowCollection_Changed;
         ViewModel.ReferenceAssets.CollectionChanged -=
             WorkflowCollection_Changed;
+        ViewModel.Segments.CollectionChanged -= WorkflowCollection_Changed;
         ViewModel.AgentConversationTurns.CollectionChanged -=
             AgentConversationTurns_CollectionChanged;
 
@@ -280,7 +294,8 @@ public sealed partial class ProjectWorkbenchView : UserControl, IDisposable
 
     private void PrepareForVisualTreeUnload()
     {
-        HideReferenceImagePreviewBeforeTeardown();
+        HideReferenceImagePreviewOverlayBeforeTeardown();
+        DetachSegmentCardTappedHandlers();
         _isUnloaded = true;
         _isInVisualTree = false;
         CancelAgentPanelTransitionForTeardown();
@@ -302,7 +317,8 @@ public sealed partial class ProjectWorkbenchView : UserControl, IDisposable
             return;
         }
 
-        HideReferenceImagePreviewBeforeTeardown();
+        HideReferenceImagePreviewOverlayBeforeTeardown();
+        ViewModel.CollapseAllSegmentReferenceAssets();
         _isOwnerWindowClosing = true;
         PrepareForVisualTreeUnload();
         _lifetimeCancellation.Cancel();
@@ -476,7 +492,8 @@ public sealed partial class ProjectWorkbenchView : UserControl, IDisposable
             _isUnloaded || _isOwnerWindowClosing;
         if (!isXamlTeardown)
         {
-            HideReferenceImagePreviewBeforeTeardown();
+            HideReferenceImagePreviewOverlayBeforeTeardown();
+            DetachSegmentCardTappedHandlers();
         }
 
         _isDisposed = true;
@@ -486,9 +503,12 @@ public sealed partial class ProjectWorkbenchView : UserControl, IDisposable
         {
             _activeReopenDialog = null;
             _isRemoveImageDialogOpen = false;
-            _isReferenceImagePreviewDialogOpen = false;
-            _previewImages = Array.Empty<ReferenceImageAttachmentItemViewModel>();
-            _previewImageIndex = -1;
+            _isReferenceImagePreviewOverlayOpen = false;
+            _isReferenceImageExportInProgress = false;
+            _previewImage = null;
+            _previewReturnFocusElement = null;
+            _previewPixelWidth = 0;
+            _previewPixelHeight = 0;
             CancelAgentPanelTransitionForTeardown();
         }
         else
@@ -509,6 +529,7 @@ public sealed partial class ProjectWorkbenchView : UserControl, IDisposable
 
         _shotCards.Clear();
         _referenceAssetCards.Clear();
+        _segmentCards.Clear();
         ViewModel.Dispose();
         _lifetimeCancellation.Dispose();
         GC.SuppressFinalize(this);
@@ -556,6 +577,7 @@ public sealed partial class ProjectWorkbenchView : UserControl, IDisposable
         }
 
         ApplyResponsiveLayout(GetVisibleWorkbenchWidth());
+        UpdateReferenceImagePreviewOverlayLayout();
         QueueInitialHorizontalFit();
         QueueCanvasDotGridRefresh();
     }
@@ -602,6 +624,7 @@ public sealed partial class ProjectWorkbenchView : UserControl, IDisposable
             return;
         }
 
+        UpdateReferenceImagePreviewOverlayLayout();
         QueueVisibleLayoutRefresh();
     }
 
@@ -782,6 +805,15 @@ public sealed partial class ProjectWorkbenchView : UserControl, IDisposable
         await ExecuteOperationAsync(
             token => ViewModel.GenerateShotBreakdownAsync(token),
             ShotsStage);
+    }
+
+    private async void ConfirmShotsAndGenerateSegmentsButton_Click(
+        object sender,
+        RoutedEventArgs e)
+    {
+        await ExecuteOperationAsync(
+            token => ViewModel.GenerateSegmentBreakdownAsync(token),
+            SegmentsStage);
     }
 
     private async void AddReferenceImagesButton_Click(
@@ -1005,12 +1037,20 @@ public sealed partial class ProjectWorkbenchView : UserControl, IDisposable
         RoutedEventArgs e)
     {
         if (IsXamlTeardownGateActive ||
-            _isReferenceImagePreviewDialogOpen ||
+            _isReferenceImagePreviewOverlayOpen ||
             _isRemoveImageDialogOpen ||
             _activeReopenDialog is not null ||
-            sender is not FrameworkElement element ||
-            element.DataContext is not
-                ReferenceImageAttachmentItemViewModel selectedImage)
+            sender is not FrameworkElement element)
+        {
+            return;
+        }
+
+        ReferenceImageAttachmentItemViewModel? selectedImage =
+            (element as Button)?.CommandParameter as
+                ReferenceImageAttachmentItemViewModel ??
+            element.DataContext as ReferenceImageAttachmentItemViewModel;
+
+        if (selectedImage is null)
         {
             return;
         }
@@ -1024,28 +1064,67 @@ public sealed partial class ProjectWorkbenchView : UserControl, IDisposable
             return;
         }
 
-        _previewImages = asset.ReferenceImages.ToArray();
-        _previewImageIndex = Array.FindIndex(
-            _previewImages.ToArray(),
-            image => image.Id == selectedImage.Id);
-
-        if (_previewImageIndex < 0)
+        if (!asset.ReferenceImages.Any(image => image.Id == selectedImage.Id))
         {
-            _previewImages = Array.Empty<ReferenceImageAttachmentItemViewModel>();
             return;
         }
 
-        _isReferenceImagePreviewDialogOpen = true;
-        UpdateReferenceImagePreviewDialog();
+        _previewImage = selectedImage;
+        _previewReturnFocusElement = element;
+        _previewPixelWidth = PreviewOverlayFallbackPixelWidth;
+        _previewPixelHeight = PreviewOverlayFallbackPixelHeight;
+        _isReferenceImagePreviewOverlayOpen = true;
 
         try
         {
-            if (ReferenceImagePreviewDialog.XamlRoot is null)
+            ReferenceImagePreviewCaptionText.Text = selectedImage.FileName;
+            ReferenceImageExportStatusText.Text = string.Empty;
+            ReferenceImagePreviewImage.Source = null;
+            ReferenceImagePreviewImage.Visibility = Visibility.Collapsed;
+            ReferenceImagePreviewLoadingRing.IsActive = true;
+            ReferenceImagePreviewLoadingPanel.Visibility = Visibility.Visible;
+            ReferenceImagePreviewFailurePanel.Visibility =
+                Visibility.Collapsed;
+            DownloadReferenceImageButton.IsEnabled = true;
+            ReferenceImagePreviewOverlay.Visibility = Visibility.Visible;
+            AutomationProperties.SetName(
+                ReferenceImagePreviewOverlay,
+                $"参考图片单图预览：{selectedImage.FileName}");
+            UpdateReferenceImagePreviewOverlayLayout();
+            CloseReferenceImagePreviewButton.Focus(FocusState.Programmatic);
+
+            BitmapImage? previewImage =
+                await selectedImage.GetLoadedPreviewImageAsync();
+
+            if (IsXamlTeardownGateActive ||
+                !_isReferenceImagePreviewOverlayOpen ||
+                !ReferenceEquals(_previewImage, selectedImage))
             {
-                ReferenceImagePreviewDialog.XamlRoot = XamlRoot;
+                return;
             }
 
-            await ReferenceImagePreviewDialog.ShowAsync();
+            if (previewImage is null ||
+                previewImage.PixelWidth <= 0 ||
+                previewImage.PixelHeight <= 0)
+            {
+                ShowReferenceImagePreviewFailure(
+                    "无法显示这张图片，但仍可下载原文件。");
+                return;
+            }
+
+            _previewPixelWidth = previewImage.PixelWidth;
+            _previewPixelHeight = previewImage.PixelHeight;
+            ReferenceImagePreviewLoadingRing.IsActive = false;
+            ReferenceImagePreviewLoadingPanel.Visibility =
+                Visibility.Collapsed;
+            ReferenceImagePreviewFailurePanel.Visibility =
+                Visibility.Collapsed;
+            ReferenceImagePreviewImage.Source = previewImage;
+            ReferenceImagePreviewImage.Visibility = Visibility.Visible;
+            AutomationProperties.SetName(
+                ReferenceImagePreviewImage,
+                $"正在预览参考图 {selectedImage.FileName}");
+            UpdateReferenceImagePreviewOverlayLayout();
         }
         catch (OperationCanceledException)
             when (_lifetimeCancellation.IsCancellationRequested)
@@ -1053,75 +1132,291 @@ public sealed partial class ProjectWorkbenchView : UserControl, IDisposable
         }
         catch
         {
-            if (!IsXamlTeardownGateActive)
+            if (!IsXamlTeardownGateActive &&
+                _isReferenceImagePreviewOverlayOpen &&
+                ReferenceEquals(_previewImage, selectedImage))
             {
-                ViewModel.ReportLifecycleTransitionFailure(
-                    "暂时无法打开图片预览，请稍后重试。");
+                const string message =
+                    "无法显示这张图片，但仍可下载原文件。";
+                ViewModel.ReportLifecycleTransitionFailure(message);
+                ShowReferenceImagePreviewFailure(message);
+                UpdateVisualState();
+            }
+        }
+    }
+
+    private async void DownloadReferenceImageButton_Click(
+        object sender,
+        RoutedEventArgs e)
+    {
+        if (IsXamlTeardownGateActive ||
+            _isReferenceImageExportInProgress ||
+            _previewImage is not { } image)
+        {
+            return;
+        }
+
+        _isReferenceImageExportInProgress = true;
+        DownloadReferenceImageButton.IsEnabled = false;
+        ReferenceImageExportStatusText.Text = string.Empty;
+
+        try
+        {
+            string extension = Path.GetExtension(image.FileName).ToLowerInvariant();
+            if (extension is not ".png" and not ".jpg" and not ".jpeg")
+            {
+                extension = ".png";
+            }
+
+            string suggestedName = Path.GetFileNameWithoutExtension(
+                image.FileName);
+            if (string.IsNullOrWhiteSpace(suggestedName))
+            {
+                suggestedName = "参考图片";
+            }
+
+            FileSavePicker picker = new()
+            {
+                DefaultFileExtension = extension,
+                SuggestedFileName = suggestedName,
+                SuggestedStartLocation = PickerLocationId.PicturesLibrary
+            };
+            picker.FileTypeChoices.Add(
+                extension == ".png" ? "PNG 图片" : "JPEG 图片",
+                new List<string> { extension });
+
+            nint ownerHwnd = WinRT.Interop.WindowNative.GetWindowHandle(
+                _ownerWindow);
+            WinRT.Interop.InitializeWithWindow.Initialize(
+                picker,
+                ownerHwnd);
+
+            StorageFile? destinationFile = await picker.PickSaveFileAsync();
+
+            if (IsXamlTeardownGateActive || destinationFile is null)
+            {
+                return;
+            }
+
+            using Stream destination =
+                await destinationFile.OpenStreamForWriteAsync();
+
+            bool exported = await ViewModel.ExportReferenceImageAsync(
+                image.ReferenceAssetId,
+                image.Id,
+                destination,
+                _lifetimeCancellation.Token);
+
+            if (IsXamlTeardownGateActive ||
+                !_isReferenceImagePreviewOverlayOpen)
+            {
+                return;
+            }
+
+            if (exported)
+            {
+                await destination.FlushAsync(_lifetimeCancellation.Token);
+                if (IsXamlTeardownGateActive ||
+                    !_isReferenceImagePreviewOverlayOpen)
+                {
+                    return;
+                }
+
+                ReferenceImageExportStatusText.Text =
+                    "已下载到所选位置。";
+            }
+            else
+            {
+                ReferenceImageExportStatusText.Text =
+                    ViewModel.ErrorMessage ?? "图片下载失败，请稍后重试。";
+            }
+
+            AutomationProperties.SetName(
+                ReferenceImageExportStatusText,
+                ReferenceImageExportStatusText.Text);
+            UpdateVisualState();
+        }
+        catch (OperationCanceledException)
+            when (_lifetimeCancellation.IsCancellationRequested)
+        {
+        }
+        catch
+        {
+            if (!IsXamlTeardownGateActive &&
+                _isReferenceImagePreviewOverlayOpen)
+            {
+                const string message = "无法下载图片，请检查所选位置后重试。";
+                ViewModel.ReportLifecycleTransitionFailure(message);
+                ReferenceImageExportStatusText.Text = message;
+                AutomationProperties.SetName(
+                    ReferenceImageExportStatusText,
+                    message);
                 UpdateVisualState();
             }
         }
         finally
         {
-            _isReferenceImagePreviewDialogOpen = false;
-            _previewImages =
-                Array.Empty<ReferenceImageAttachmentItemViewModel>();
-            _previewImageIndex = -1;
-            if (!IsXamlTeardownGateActive)
+            _isReferenceImageExportInProgress = false;
+            if (!IsXamlTeardownGateActive &&
+                _isReferenceImagePreviewOverlayOpen)
             {
-                ReferenceImagePreviewDialogImage.Source = null;
+                DownloadReferenceImageButton.IsEnabled =
+                    _previewImage is not null;
             }
         }
     }
 
-    private void PreviousReferenceImageButton_Click(
+    private void CloseReferenceImagePreviewButton_Click(
         object sender,
         RoutedEventArgs e)
     {
-        if (IsXamlTeardownGateActive || _previewImageIndex <= 0)
-        {
-            return;
-        }
-
-        _previewImageIndex--;
-        UpdateReferenceImagePreviewDialog();
+        CloseReferenceImagePreviewOverlay(restoreFocus: true);
     }
 
-    private void NextReferenceImageButton_Click(
+    private void ReferenceImagePreviewOverlay_KeyDown(
         object sender,
-        RoutedEventArgs e)
+        KeyRoutedEventArgs e)
     {
-        if (IsXamlTeardownGateActive ||
-            _previewImageIndex < 0 ||
-            _previewImageIndex >= _previewImages.Count - 1)
+        if (e.Key != VirtualKey.Escape ||
+            !_isReferenceImagePreviewOverlayOpen)
         {
             return;
         }
 
-        _previewImageIndex++;
-        UpdateReferenceImagePreviewDialog();
+        CloseReferenceImagePreviewOverlay(restoreFocus: true);
+        e.Handled = true;
     }
 
-    private void UpdateReferenceImagePreviewDialog()
+    private void ReferenceImagePreviewImage_ImageFailed(
+        object sender,
+        ExceptionRoutedEventArgs e)
+    {
+        ShowReferenceImagePreviewFailure(
+            "无法显示这张图片，但仍可下载原文件。");
+    }
+
+    private void ShowReferenceImagePreviewFailure(string message)
     {
         if (IsXamlTeardownGateActive ||
-            _previewImageIndex < 0 ||
-            _previewImageIndex >= _previewImages.Count)
+            !_isReferenceImagePreviewOverlayOpen)
         {
             return;
         }
 
-        ReferenceImageAttachmentItemViewModel image =
-            _previewImages[_previewImageIndex];
-        ReferenceImagePreviewDialogImage.Source = image.PreviewImage;
-        ReferenceImagePreviewCaptionText.Text =
-            $"{image.FileName} · {_previewImageIndex + 1} / {_previewImages.Count}";
+        _previewPixelWidth = PreviewOverlayFallbackPixelWidth;
+        _previewPixelHeight = PreviewOverlayFallbackPixelHeight;
+        ReferenceImagePreviewLoadingRing.IsActive = false;
+        ReferenceImagePreviewLoadingPanel.Visibility = Visibility.Collapsed;
+        ReferenceImagePreviewImage.Source = null;
+        ReferenceImagePreviewImage.Visibility = Visibility.Collapsed;
+        ReferenceImagePreviewFailureText.Text = message;
+        ReferenceImagePreviewFailurePanel.Visibility = Visibility.Visible;
         AutomationProperties.SetName(
-            ReferenceImagePreviewDialogImage,
-            $"{image.AutomationName}，第 {_previewImageIndex + 1} 张，" +
-            $"共 {_previewImages.Count} 张");
-        PreviousReferenceImageButton.IsEnabled = _previewImageIndex > 0;
-        NextReferenceImageButton.IsEnabled =
-            _previewImageIndex < _previewImages.Count - 1;
+            ReferenceImagePreviewFailurePanel,
+            message);
+        UpdateReferenceImagePreviewOverlayLayout();
+    }
+
+    private void CloseReferenceImagePreviewOverlay(bool restoreFocus)
+    {
+        if (IsXamlTeardownGateActive ||
+            !_isReferenceImagePreviewOverlayOpen)
+        {
+            return;
+        }
+
+        FrameworkElement? returnFocusElement = _previewReturnFocusElement;
+        _isReferenceImagePreviewOverlayOpen = false;
+        ReferenceImagePreviewLoadingRing.IsActive = false;
+        ReferenceImagePreviewOverlay.Visibility = Visibility.Collapsed;
+        ReferenceImagePreviewImage.Source = null;
+        _previewImage = null;
+        _previewReturnFocusElement = null;
+        _previewPixelWidth = 0;
+        _previewPixelHeight = 0;
+
+        if (restoreFocus &&
+            returnFocusElement is not null &&
+            returnFocusElement.XamlRoot is not null)
+        {
+            returnFocusElement.Focus(FocusState.Programmatic);
+        }
+    }
+
+    private void UpdateReferenceImagePreviewOverlayLayout()
+    {
+        if (IsXamlTeardownGateActive ||
+            !_isReferenceImagePreviewOverlayOpen)
+        {
+            return;
+        }
+
+        XamlRoot? xamlRoot = RootGrid.XamlRoot;
+        if (xamlRoot is null ||
+            !IsValidLayoutWidth(xamlRoot.Size.Width) ||
+            !IsValidLayoutWidth(xamlRoot.Size.Height))
+        {
+            return;
+        }
+
+        double availableWidth = xamlRoot.Size.Width;
+        double availableHeight = xamlRoot.Size.Height;
+        if (IsValidLayoutWidth(RootGrid.ActualWidth))
+        {
+            availableWidth = Math.Min(availableWidth, RootGrid.ActualWidth);
+        }
+
+        if (IsValidLayoutWidth(RootGrid.ActualHeight))
+        {
+            availableHeight = Math.Min(availableHeight, RootGrid.ActualHeight);
+        }
+
+        double maximumPanelWidth =
+            availableWidth * PreviewOverlayViewportRatio;
+        double maximumPanelHeight =
+            availableHeight * PreviewOverlayViewportRatio;
+        double totalImagePadding = PreviewOverlayImageAreaPadding * 2;
+        double totalChromeHeight =
+            PreviewOverlayHeaderHeight + PreviewOverlayFooterHeight;
+        double maximumImageWidth = Math.Max(
+            1,
+            maximumPanelWidth - totalImagePadding);
+        double maximumImageHeight = Math.Max(
+            1,
+            maximumPanelHeight - totalChromeHeight - totalImagePadding);
+        double pixelWidth = _previewPixelWidth > 0
+            ? _previewPixelWidth
+            : PreviewOverlayFallbackPixelWidth;
+        double pixelHeight = _previewPixelHeight > 0
+            ? _previewPixelHeight
+            : PreviewOverlayFallbackPixelHeight;
+        double imageScale = Math.Min(
+            maximumImageWidth / pixelWidth,
+            maximumImageHeight / pixelHeight);
+        double imageWidth = Math.Max(1, pixelWidth * imageScale);
+        double imageHeight = Math.Max(1, pixelHeight * imageScale);
+        double minimumPanelWidth = Math.Min(
+            PreviewOverlayMinimumChromeWidth,
+            maximumPanelWidth);
+        double panelWidth = Math.Min(
+            maximumPanelWidth,
+            Math.Max(minimumPanelWidth, imageWidth + totalImagePadding));
+        double panelHeight = Math.Min(
+            maximumPanelHeight,
+            imageHeight + totalChromeHeight + totalImagePadding);
+
+        if (!IsValidLayoutWidth(panelWidth) ||
+            !IsValidLayoutWidth(panelHeight) ||
+            !IsValidLayoutWidth(imageWidth) ||
+            !IsValidLayoutWidth(imageHeight))
+        {
+            return;
+        }
+
+        ReferenceImagePreviewPanel.Width = panelWidth;
+        ReferenceImagePreviewPanel.Height = panelHeight;
+        ReferenceImagePreviewImageHost.Width = imageWidth;
+        ReferenceImagePreviewImageHost.Height = imageHeight;
     }
 
     private async void RemoveReferenceImageButton_Click(
@@ -1243,6 +1538,38 @@ public sealed partial class ProjectWorkbenchView : UserControl, IDisposable
             successFocusTarget);
     }
 
+    private async void ShotsReopenButton_Click(
+        object sender,
+        RoutedEventArgs e)
+    {
+        await ReopenShotsWithConfirmationAsync(ShotsStage, null);
+    }
+
+    private async void AgentShotsReopenButton_Click(
+        object sender,
+        RoutedEventArgs e)
+    {
+        await ReopenShotsWithConfirmationAsync(
+            AgentInstructionTextBox,
+            AgentInstructionTextBox);
+    }
+
+    private async Task ReopenShotsWithConfirmationAsync(
+        FrameworkElement successViewportTarget,
+        TextBox? successFocusTarget)
+    {
+        if (!ViewModel.CanReopenShots ||
+            !await ConfirmReopenAsync(ReopenShotsDialog))
+        {
+            return;
+        }
+
+        await ExecuteOperationAsync(
+            token => ViewModel.ReopenShotsAsync(token),
+            successViewportTarget,
+            successFocusTarget);
+    }
+
     private void ReopenScriptDialog_Opened(
         ContentDialog sender,
         ContentDialogOpenedEventArgs args)
@@ -1271,6 +1598,20 @@ public sealed partial class ProjectWorkbenchView : UserControl, IDisposable
             "Workbench.ReferenceAssets.Reopen");
     }
 
+    private void ReopenShotsDialog_Opened(
+        ContentDialog sender,
+        ContentDialogOpenedEventArgs args)
+    {
+        if (IsXamlTeardownGateActive)
+        {
+            return;
+        }
+
+        SetDialogButtonAutomationIds(
+            sender,
+            "Workbench.Segments.ReopenShots");
+    }
+
     private void RemoveReferenceImageDialog_Opened(
         ContentDialog sender,
         ContentDialogOpenedEventArgs args)
@@ -1289,7 +1630,7 @@ public sealed partial class ProjectWorkbenchView : UserControl, IDisposable
     {
         if (IsXamlTeardownGateActive ||
             _isRemoveImageDialogOpen ||
-            _isReferenceImagePreviewDialogOpen ||
+            _isReferenceImagePreviewOverlayOpen ||
             _activeReopenDialog is not null)
         {
             return false;
@@ -1342,7 +1683,7 @@ public sealed partial class ProjectWorkbenchView : UserControl, IDisposable
     {
         if (IsXamlTeardownGateActive ||
             _isRemoveImageDialogOpen ||
-            _isReferenceImagePreviewDialogOpen ||
+            _isReferenceImagePreviewOverlayOpen ||
             _activeReopenDialog is not null)
         {
             return false;
@@ -1401,40 +1742,30 @@ public sealed partial class ProjectWorkbenchView : UserControl, IDisposable
             RemoveReferenceImageDialog.Hide();
         }
 
-        if (_isReferenceImagePreviewDialogOpen)
-        {
-            _isReferenceImagePreviewDialogOpen = false;
-            ReferenceImagePreviewDialog.Hide();
-        }
-
-        _previewImages = Array.Empty<ReferenceImageAttachmentItemViewModel>();
-        _previewImageIndex = -1;
+        _isReferenceImageExportInProgress = false;
+        _previewImage = null;
+        _previewReturnFocusElement = null;
+        _previewPixelWidth = 0;
+        _previewPixelHeight = 0;
     }
 
-    private void HideReferenceImagePreviewBeforeTeardown()
+    private void HideReferenceImagePreviewOverlayBeforeTeardown()
     {
-        if (!_isReferenceImagePreviewDialogOpen ||
+        if (!_isReferenceImagePreviewOverlayOpen ||
             IsXamlTeardownGateActive)
         {
             return;
         }
 
-        _isReferenceImagePreviewDialogOpen = false;
-        try
-        {
-            ReferenceImagePreviewDialog.Hide();
-        }
-        catch (InvalidOperationException)
-        {
-            // The dialog may already be completing its close transition.
-        }
-        catch (System.Runtime.InteropServices.COMException)
-        {
-            // XAML shutdown can detach the popup between the gate and Hide().
-        }
-
-        _previewImages = Array.Empty<ReferenceImageAttachmentItemViewModel>();
-        _previewImageIndex = -1;
+        _isReferenceImagePreviewOverlayOpen = false;
+        ReferenceImagePreviewLoadingRing.IsActive = false;
+        ReferenceImagePreviewOverlay.Visibility = Visibility.Collapsed;
+        ReferenceImagePreviewImage.Source = null;
+        _isReferenceImageExportInProgress = false;
+        _previewImage = null;
+        _previewReturnFocusElement = null;
+        _previewPixelWidth = 0;
+        _previewPixelHeight = 0;
     }
 
     private void FeedbackInfoBar_Closed(
@@ -1701,6 +2032,14 @@ public sealed partial class ProjectWorkbenchView : UserControl, IDisposable
         UpdateVisualState();
     }
 
+    private void SelectSegmentsStageButton_Click(
+        object sender,
+        RoutedEventArgs e)
+    {
+        ViewModel.SelectSegmentStageAgentTarget();
+        UpdateVisualState();
+    }
+
     private void ShotSelectButton_Click(
         object sender,
         RoutedEventArgs e)
@@ -1721,6 +2060,98 @@ public sealed partial class ProjectWorkbenchView : UserControl, IDisposable
         {
             SelectReferenceAssetAgentTarget(asset.Id);
         }
+    }
+
+    private void SegmentSelectButton_Click(
+        object sender,
+        RoutedEventArgs e)
+    {
+        if (!IsXamlTeardownGateActive &&
+            sender is DependencyObject source &&
+            TryGetSegmentId(source, out Guid segmentId))
+        {
+            SelectSegmentAgentTarget(segmentId);
+        }
+    }
+
+    private void SegmentReferenceAssetToggleButton_Click(
+        object sender,
+        RoutedEventArgs e)
+    {
+        if (!TryGetSegmentReferenceAccordionContext(
+                sender,
+                out SegmentDraftItemViewModel segment,
+                out Guid referenceAssetId))
+        {
+            return;
+        }
+
+        segment.ToggleReferenceAssetExpanded(referenceAssetId);
+    }
+
+    private void SegmentReferenceAssetToggleButton_KeyDown(
+        object sender,
+        KeyRoutedEventArgs e)
+    {
+        if (e.Key is not VirtualKey.Left and not VirtualKey.Right ||
+            !TryGetSegmentReferenceAccordionContext(
+                sender,
+                out SegmentDraftItemViewModel segment,
+                out Guid referenceAssetId))
+        {
+            return;
+        }
+
+        segment.SetReferenceAssetExpanded(
+            referenceAssetId,
+            e.Key == VirtualKey.Right);
+        e.Handled = true;
+    }
+
+    private void SegmentReferenceImageThumbnailButton_Click(
+        object sender,
+        RoutedEventArgs e)
+    {
+        if (IsXamlTeardownGateActive ||
+            sender is not Button button ||
+            button.CommandParameter is not
+                SegmentReferenceImageOccurrenceViewModel imageOccurrence)
+        {
+            return;
+        }
+
+        imageOccurrence.Select();
+    }
+
+    private bool TryGetSegmentReferenceAccordionContext(
+        object sender,
+        out SegmentDraftItemViewModel segment,
+        out Guid referenceAssetId)
+    {
+        segment = null!;
+        referenceAssetId = Guid.Empty;
+
+        if (IsXamlTeardownGateActive ||
+            sender is not Button button ||
+            button.CommandParameter is not Guid candidateReferenceAssetId ||
+            candidateReferenceAssetId == Guid.Empty ||
+            !TryGetSegmentId(button, out Guid segmentId))
+        {
+            return false;
+        }
+
+        SegmentDraftItemViewModel? candidateSegment =
+            ViewModel.Segments.FirstOrDefault(
+                item => item.Id == segmentId);
+
+        if (candidateSegment is null)
+        {
+            return false;
+        }
+
+        segment = candidateSegment;
+        referenceAssetId = candidateReferenceAssetId;
+        return true;
     }
 
     private void ScriptCard_Tapped(
@@ -1752,6 +2183,91 @@ public sealed partial class ProjectWorkbenchView : UserControl, IDisposable
         }
     }
 
+    private void SegmentCard_Tapped(
+        object sender,
+        TappedRoutedEventArgs e)
+    {
+        if (IsXamlTeardownGateActive ||
+            sender is not FrameworkElement element)
+        {
+            return;
+        }
+
+        if (IsSourceWithinButton(
+                e.OriginalSource as DependencyObject,
+                element))
+        {
+            e.Handled = true;
+            return;
+        }
+
+        if (!TryGetSegmentId(element, out Guid segmentId))
+        {
+            return;
+        }
+
+        SelectSegmentAgentTarget(segmentId);
+        e.Handled = true;
+    }
+
+    private static bool IsSourceWithinButton(
+        DependencyObject? source,
+        DependencyObject boundary)
+    {
+        DependencyObject? current = source;
+
+        while (current is not null && !ReferenceEquals(current, boundary))
+        {
+            if (current is Button)
+            {
+                return true;
+            }
+
+            current = VisualTreeHelper.GetParent(current);
+        }
+
+        return false;
+    }
+
+    private void SegmentCardControl_GotFocus(
+        object sender,
+        RoutedEventArgs e)
+    {
+        if (IsXamlTeardownGateActive)
+        {
+            return;
+        }
+
+        if (sender is DependencyObject source &&
+            TryGetSegmentId(source, out Guid segmentId))
+        {
+            SelectSegmentAgentTarget(segmentId);
+        }
+    }
+
+    private static bool TryGetSegmentId(
+        DependencyObject? source,
+        out Guid segmentId)
+    {
+        DependencyObject? current = source;
+
+        while (current is not null)
+        {
+            if (current is FrameworkElement element &&
+                element.Tag is Guid candidateId &&
+                candidateId != Guid.Empty)
+            {
+                segmentId = candidateId;
+                return true;
+            }
+
+            current = VisualTreeHelper.GetParent(current);
+        }
+
+        segmentId = Guid.Empty;
+        return false;
+    }
+
     private void WorkflowCard_KeyDown(
         object sender,
         KeyRoutedEventArgs e)
@@ -1776,6 +2292,9 @@ public sealed partial class ProjectWorkbenchView : UserControl, IDisposable
                 case ReferenceAssetPromptItemViewModel asset:
                     SelectReferenceAssetAgentTarget(asset.Id);
                     break;
+                case SegmentDraftItemViewModel segment:
+                    SelectSegmentAgentTarget(segment.Id);
+                    break;
                 default:
                     return;
             }
@@ -1788,6 +2307,14 @@ public sealed partial class ProjectWorkbenchView : UserControl, IDisposable
     {
         if (e.Key != VirtualKey.Escape)
         {
+            return;
+        }
+
+        if (_isReferenceImagePreviewOverlayOpen)
+        {
+            CloseReferenceImagePreviewOverlay(restoreFocus: true);
+            _isSpacePanKeyDown = false;
+            e.Handled = true;
             return;
         }
 
@@ -1830,6 +2357,13 @@ public sealed partial class ProjectWorkbenchView : UserControl, IDisposable
         UpdateVisualState();
     }
 
+    private void SelectSegmentAgentTarget(Guid segmentId)
+    {
+        ViewModel.SelectSegmentAgentTarget(segmentId);
+        UpdateSelectionVisuals();
+        UpdateVisualState();
+    }
+
     private void ClearAgentTarget()
     {
         ViewModel.ClearAgentTarget();
@@ -1839,19 +2373,39 @@ public sealed partial class ProjectWorkbenchView : UserControl, IDisposable
 
     private bool IsWorkflowCardSource(DependencyObject? source)
     {
-        if (source is null)
-        {
-            return false;
-        }
-
-        if (IsDescendantOf(source, ScriptCard))
+        if (TryGetSegmentId(source, out _))
         {
             return true;
         }
 
-        return _shotCards.Values.Any(card => IsDescendantOf(source, card)) ||
-            _referenceAssetCards.Values.Any(
-                card => IsDescendantOf(source, card));
+        DependencyObject? current = source;
+
+        while (current is not null)
+        {
+            if (ReferenceEquals(current, ScriptCard) ||
+                ReferenceEquals(current, SelectScriptStageButton) ||
+                ReferenceEquals(
+                    current,
+                    SelectReferenceAssetsStageButton) ||
+                ReferenceEquals(current, SelectShotsStageButton) ||
+                ReferenceEquals(current, SelectSegmentsStageButton))
+            {
+                return true;
+            }
+
+            if (current is FrameworkElement element &&
+                element.DataContext is
+                    ShotLaneItemViewModel or
+                    ReferenceAssetPromptItemViewModel or
+                    SegmentDraftItemViewModel)
+            {
+                return true;
+            }
+
+            current = VisualTreeHelper.GetParent(current);
+        }
+
+        return false;
     }
 
     private void AgentConversationTurns_CollectionChanged(
@@ -1933,15 +2487,56 @@ public sealed partial class ProjectWorkbenchView : UserControl, IDisposable
         UpdateSelectionVisuals();
     }
 
+    private void SegmentCard_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (IsXamlTeardownGateActive ||
+            sender is not FrameworkElement card ||
+            !TryGetSegmentId(card, out Guid segmentId))
+        {
+            return;
+        }
+
+        card.RemoveHandler(
+            UIElement.TappedEvent,
+            new TappedEventHandler(SegmentCard_Tapped));
+        card.AddHandler(
+            UIElement.TappedEvent,
+            new TappedEventHandler(SegmentCard_Tapped),
+            true);
+        RemoveCardReferences(_segmentCards, card);
+        _segmentCards[segmentId] = card;
+        UpdateSelectionVisuals();
+    }
+
     private void WorkflowNode_Unloaded(object sender, RoutedEventArgs e)
     {
-        if (_isDisposed || sender is not FrameworkElement element)
+        if (sender is not FrameworkElement element)
+        {
+            return;
+        }
+
+        element.RemoveHandler(
+            UIElement.TappedEvent,
+            new TappedEventHandler(SegmentCard_Tapped));
+
+        if (_isDisposed)
         {
             return;
         }
 
         RemoveCardReferences(_shotCards, element);
         RemoveCardReferences(_referenceAssetCards, element);
+        RemoveCardReferences(_segmentCards, element);
+    }
+
+    private void DetachSegmentCardTappedHandlers()
+    {
+        foreach (FrameworkElement card in _segmentCards.Values)
+        {
+            card.RemoveHandler(
+                UIElement.TappedEvent,
+                new TappedEventHandler(SegmentCard_Tapped));
+        }
     }
 
     private static void RemoveCardReferences<TKey>(
@@ -1994,6 +2589,8 @@ public sealed partial class ProjectWorkbenchView : UserControl, IDisposable
             ViewModel.IsReferenceAssetStageAgentTargetSelected;
         bool shotsStageSelected =
             ViewModel.IsShotStageAgentTargetSelected;
+        bool segmentsStageSelected =
+            ViewModel.IsSegmentStageAgentTargetSelected;
         ApplyStageSelectionVisual(
             ScriptStageSelectionOutline,
             ScriptStageTitleText,
@@ -2012,6 +2609,12 @@ public sealed partial class ProjectWorkbenchView : UserControl, IDisposable
             SelectShotsStageButton,
             shotsStageSelected,
             "分镜阶段");
+        ApplyStageSelectionVisual(
+            SegmentsStageSelectionOutline,
+            SegmentsStageTitleText,
+            SelectSegmentsStageButton,
+            segmentsStageSelected,
+            "段落拆分阶段");
         bool scriptSelected =
             ViewModel.SelectedAgentTargetKind ==
                 ProjectAgentTargetKind.Script;
@@ -2073,6 +2676,27 @@ public sealed partial class ProjectWorkbenchView : UserControl, IDisposable
                     : isRelated
                         ? "，与所选镜头相关"
                         : string.Empty));
+        }
+
+        foreach ((Guid segmentId, FrameworkElement element) in
+                 _segmentCards)
+        {
+            if (element is not Border card)
+            {
+                continue;
+            }
+
+            SegmentDraftItemViewModel? segment = ViewModel.Segments
+                .FirstOrDefault(item => item.Id == segmentId);
+            bool isSelected =
+                ViewModel.IsSegmentAgentTargetSelected(segmentId);
+            ApplyCardSelectionVisual(card, isSelected, isRelated: false);
+            AutomationProperties.SetName(
+                card,
+                (segment?.CardTitle ?? "段落卡") +
+                (isSelected
+                    ? "，已选择为 Agent 当前上下文"
+                    : string.Empty));
         }
 
         void ApplyCardSelectionVisual(
@@ -2877,15 +3501,20 @@ public sealed partial class ProjectWorkbenchView : UserControl, IDisposable
             ScriptToReferenceAssetsStageConnector,
             ViewModel.HasReferenceAssets);
         SetVisible(ShotsStage, ViewModel.HasShots);
+        SetVisible(SegmentsStage, ViewModel.HasSegments);
         SetVisible(
             ReferenceAssetsToShotsStageConnector,
             ViewModel.HasShots);
+        SetVisible(
+            ShotsToSegmentsStageConnector,
+            ViewModel.HasSegments);
         SetVisible(ReferenceAssetsStage, ViewModel.HasReferenceAssets);
         SetVisible(ScriptActionsPanel, ViewModel.ShowScriptActions);
         SetVisible(ScriptReopenButton, ViewModel.ShowScriptReopen);
         SetVisible(
             ReferenceAssetsReopenButton,
             ViewModel.ShowReferenceAssetsReopen);
+        SetVisible(ShotsReopenButton, ViewModel.ShowShotsReopen);
         SetVisible(
             ReferenceAssetsStageHeader,
             ViewModel.HasReferenceAssets);
@@ -2898,6 +3527,7 @@ public sealed partial class ProjectWorkbenchView : UserControl, IDisposable
             ReferenceAssetsEmptyState,
             ViewModel.IsReferenceAssetsEmpty);
         SetVisible(ShotLanesItemsControl, ViewModel.HasShots);
+        SetVisible(SegmentsItemsControl, ViewModel.HasSegments);
         SetVisible(
             ReferenceAssetsItemsControl,
             ViewModel.HasReferenceAssets &&
@@ -2905,11 +3535,17 @@ public sealed partial class ProjectWorkbenchView : UserControl, IDisposable
         SetVisible(
             ConfirmReferenceAssetsButton,
             ViewModel.ShowReferenceAssetActions);
+        SetVisible(
+            ShotActionsPanel,
+            ViewModel.ShowShotActions);
         SetVisible(BusyPanel, ViewModel.IsBusy);
         SetVisible(SavePanel, ViewModel.IsLoaded);
         SetVisible(
             DurationValidationText,
             ViewModel.HasDurationValidationError);
+        SetVisible(
+            VideoGenerationMaxDurationValidationText,
+            ViewModel.HasVideoGenerationMaxDurationValidationError);
 
         RetryLoadButton.IsEnabled = ViewModel.IsInteractionEnabled;
         AutomationProperties.SetName(
@@ -2944,6 +3580,9 @@ public sealed partial class ProjectWorkbenchView : UserControl, IDisposable
             AgentReferenceAssetsReopenButton,
             showLockedAgentTarget &&
                 ViewModel.ShowAgentReferenceAssetsReopen);
+        SetVisible(
+            AgentShotsReopenButton,
+            showLockedAgentTarget && ViewModel.ShowAgentShotsReopen);
         SetVisible(AgentHistorySection, !isInitialStage);
         SetVisible(AgentComposerSection, !isInitialStage);
         SetVisible(
@@ -3037,6 +3676,9 @@ public sealed partial class ProjectWorkbenchView : UserControl, IDisposable
         AutomationProperties.SetName(
             ReferenceAssetsItemsControl,
             $"唯一参考设定列表，共 {ViewModel.ReferenceAssets.Count} 项");
+        AutomationProperties.SetName(
+            SegmentsItemsControl,
+            $"段落拆分列表，共 {ViewModel.Segments.Count} 段");
     }
 
     private void UpdateSaveFeedback()

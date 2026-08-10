@@ -17,6 +17,7 @@ public static class ProviderRules
     public const int MaxHeaderNameLength = 128;
     public const int MaxHeaderValueLength = 2048;
     public const int MinTimeoutSeconds = 5;
+    public const int DefaultTimeoutSeconds = 120;
     public const int MaxTimeoutSeconds = 600;
     public const int MinRetryCount = 0;
     public const int MaxRetryCount = 10;

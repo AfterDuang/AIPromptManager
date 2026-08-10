@@ -1217,7 +1217,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     private string _apiKeyHeaderName = string.Empty;
     private string _defaultModelId = string.Empty;
     private string _customHeadersText = string.Empty;
-    private double _timeoutSeconds = ProviderRules.MinTimeoutSeconds;
+    private double _timeoutSeconds = ProviderRules.DefaultTimeoutSeconds;
     private double _retryCount = ProviderRules.MinRetryCount;
     private bool _isEnabled = true;
     private bool _makeDefault;
@@ -3084,7 +3084,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
             SelectedDefaultModel = null;
             DefaultModelId = string.Empty;
             CustomHeadersText = string.Empty;
-            TimeoutSeconds = ProviderRules.MinTimeoutSeconds;
+            TimeoutSeconds = ProviderRules.DefaultTimeoutSeconds;
             RetryCount = ProviderRules.MinRetryCount;
             IsEnabled = true;
             MakeDefault = false;

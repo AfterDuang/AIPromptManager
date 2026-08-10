@@ -73,6 +73,33 @@ public sealed class OpenAiCompatibleProjectAgent :
         已导入参考图，并校验它与其他设定不重复。
         """;
 
+    private const string SegmentStageSystemPrompt = """
+        你是短视频生成段落内容编写器。你不能调用工具，也不能声称执行了外部操作。
+        只输出一个 JSON 对象，不要输出 Markdown、代码围栏或解释。
+        JSON 必须且只能包含 segments；segments 中每项必须且只能包含 id、sequence、generationDescription、cameraStylePrompt。
+        必须为输入 plan 或 currentSegments 中每个段落恰好输出一项，并原样保留 id 与 sequence，顺序也必须一致。
+        generationDescription 和 cameraStylePrompt 是用户可直接复制的正文，使用用户要求的语言；未指定时沿用输入剧本语言，保持简短、自然，不加列表标签或技术说明。
+        generationDescription 应写成“生成一段 N 秒视频：……”这一类自然表达，其中 N 是该段 endSeconds 与 startSeconds 的差值；
+        用一至三句话概括从开始到结束的连续画面、主体动作与必要衔接，不按镜头逐项罗列，不复述完整剧本、逐镜头描述或任何上游全文，且不超过 8000 字符。
+        cameraStylePrompt 只写简洁的镜头语言与视觉风格，例如景别、构图、运镜、光线、色彩或节奏；不得重述剧情、主体设定或 generationDescription，且不超过 20000 字符。
+        id 与 sequence 只用于 JSON 结构匹配。generationDescription 和 cameraStylePrompt 中严禁出现 Guid、JSON 字段名、内部标识或序号映射；
+        也不得复制、拼接或引用完整原始 Shot.Prompt、参考设定 Prompt 或其他全量上下文。
+        不得改变段落时间、镜头切片、参考设定引用、数量、顺序或标识。
+        """;
+
+    private const string SegmentRevisionSystemPrompt = """
+        你是短视频单段生成内容修订器。你不能调用工具，也不能声称执行了外部操作。
+        只输出一个 JSON 对象，不要输出 Markdown、代码围栏或解释。
+        JSON 必须且只能包含 generationDescription、cameraStylePrompt。
+        两个字段都是用户可直接复制的正文，必须为非空字符串；使用用户要求的语言，未指定时沿用输入剧本语言，保持简短、自然，不加列表标签或技术说明。
+        generationDescription 应写成“生成一段 N 秒视频：……”这一类自然表达，其中 N 是目标段落 endSeconds 与 startSeconds 的差值；
+        用一至三句话概括从开始到结束的连续画面、主体动作与必要衔接，不按镜头逐项罗列，不复述完整剧本、逐镜头描述或任何上游全文，且不超过 8000 字符。
+        cameraStylePrompt 只写简洁的镜头语言与视觉风格，例如景别、构图、运镜、光线、色彩或节奏；不得重述剧情、主体设定或 generationDescription，且不超过 20000 字符。
+        generationDescription 和 cameraStylePrompt 中严禁出现 Guid、JSON 字段名、内部标识或序号映射；
+        也不得复制、拼接或引用完整原始 Shot.Prompt、参考设定 Prompt 或其他全量上下文。
+        只修改目标段落的生成说明与镜头风格提示词，不得输出或改变任何结构字段。
+        """;
+
     private const string ReferenceAssetStageRevisionSystemPrompt = """
         你是短视频参考图设定阶段修订器。你不能调用工具，也不能声称执行了外部操作。
         只输出一个 JSON 对象，不要输出 Markdown、代码围栏或解释。
@@ -297,6 +324,102 @@ public sealed class OpenAiCompatibleProjectAgent :
                 script,
                 shots,
                 target),
+            modelRequest,
+            cancellationToken);
+    }
+
+    internal Task<ProjectContentAgentResult<
+        IReadOnlyList<SegmentContentRevisionDto>>>
+        GenerateSegmentBreakdownAsync(
+            ScriptDraftDto script,
+            IReadOnlyList<ShotDraftDto> shots,
+            IReadOnlyList<ReferenceAssetPromptDto> referenceAssets,
+            IReadOnlyList<SegmentDraftDto> plan,
+            WorkbenchModelRequestSnapshot? modelRequest,
+            CancellationToken cancellationToken = default)
+    {
+        string userPrompt = WriteJson(writer =>
+        {
+            writer.WriteStartObject();
+            writer.WriteString("operation", "generateSegmentBreakdown");
+            WriteScript(writer, "script", script);
+            WriteShots(writer, "shots", shots);
+            WriteReferenceAssets(writer, "referenceAssets", referenceAssets);
+            WriteSegments(writer, "plan", plan);
+            writer.WriteEndObject();
+        });
+
+        return CompleteAndParseAsync<IReadOnlyList<
+            SegmentContentRevisionDto>>(
+                SegmentStageSystemPrompt,
+                userPrompt,
+                value => ParseSegmentStageContent(value, plan),
+                modelRequest,
+                cancellationToken);
+    }
+
+    internal Task<ProjectContentAgentResult<
+        IReadOnlyList<SegmentContentRevisionDto>>>
+        ReviseSegmentsAsync(
+            ScriptDraftDto script,
+            IReadOnlyList<ShotDraftDto> shots,
+            IReadOnlyList<ReferenceAssetPromptDto> referenceAssets,
+            IReadOnlyList<SegmentDraftDto> currentSegments,
+            string revisionRequest,
+            WorkbenchModelRequestSnapshot? modelRequest,
+            CancellationToken cancellationToken = default)
+    {
+        string userPrompt = WriteJson(writer =>
+        {
+            writer.WriteStartObject();
+            writer.WriteString("operation", "reviseSegmentStage");
+            WriteScript(writer, "script", script);
+            WriteShots(writer, "shots", shots);
+            WriteReferenceAssets(writer, "referenceAssets", referenceAssets);
+            WriteSegments(writer, "currentSegments", currentSegments);
+            writer.WriteString("revisionRequest", revisionRequest);
+            writer.WriteEndObject();
+        });
+
+        return CompleteAndParseAsync<IReadOnlyList<
+            SegmentContentRevisionDto>>(
+                SegmentStageSystemPrompt,
+                userPrompt,
+                value => ParseSegmentStageContent(
+                    value,
+                    currentSegments),
+                modelRequest,
+                cancellationToken);
+    }
+
+    internal Task<ProjectContentAgentResult<SegmentContentRevisionDto>>
+        ReviseSegmentAsync(
+            ScriptDraftDto script,
+            IReadOnlyList<ShotDraftDto> shots,
+            IReadOnlyList<ReferenceAssetPromptDto> referenceAssets,
+            IReadOnlyList<SegmentDraftDto> segments,
+            SegmentDraftDto target,
+            string revisionRequest,
+            WorkbenchModelRequestSnapshot? modelRequest,
+            CancellationToken cancellationToken = default)
+    {
+        string userPrompt = WriteJson(writer =>
+        {
+            writer.WriteStartObject();
+            writer.WriteString("operation", "reviseSegment");
+            WriteScript(writer, "script", script);
+            WriteShots(writer, "shots", shots);
+            WriteReferenceAssets(writer, "referenceAssets", referenceAssets);
+            WriteSegments(writer, "segments", segments);
+            WriteSegment(writer, "target", target);
+            writer.WriteString("revisionRequest", revisionRequest);
+            writer.WriteEndObject();
+        });
+
+        return CompleteAndParseAsync(
+            SegmentRevisionSystemPrompt,
+            userPrompt,
+            value => ParseSegmentContent(value, target),
             modelRequest,
             cancellationToken);
     }
@@ -836,6 +959,120 @@ public sealed class OpenAiCompatibleProjectAgent :
         }
     }
 
+    private static IReadOnlyList<SegmentContentRevisionDto>?
+        ParseSegmentStageContent(
+            string content,
+            IReadOnlyList<SegmentDraftDto> plan)
+    {
+        try
+        {
+            using JsonDocument document = ParseDocument(content);
+            JsonElement root = document.RootElement;
+
+            if (!HasExactProperties(root, "segments") ||
+                !root.TryGetProperty(
+                    "segments",
+                    out JsonElement values) ||
+                values.ValueKind != JsonValueKind.Array ||
+                values.GetArrayLength() != plan.Count)
+            {
+                return null;
+            }
+
+            SegmentContentRevisionDto[] result =
+                new SegmentContentRevisionDto[plan.Count];
+            int index = 0;
+
+            foreach (JsonElement value in values.EnumerateArray())
+            {
+                SegmentDraftDto expected = plan[index];
+
+                if (!HasExactProperties(
+                        value,
+                        "id",
+                        "sequence",
+                        "generationDescription",
+                        "cameraStylePrompt") ||
+                    !TryGetString(value, "id", out string idText) ||
+                    !Guid.TryParse(idText, out Guid id) ||
+                    id != expected.Id ||
+                    !TryGetInt32(value, "sequence", out int sequence) ||
+                    sequence != expected.Sequence ||
+                    !TryGetString(
+                        value,
+                        "generationDescription",
+                        out string generationDescription) ||
+                    !TryGetString(
+                        value,
+                        "cameraStylePrompt",
+                        out string cameraStylePrompt) ||
+                    ProjectWorkspaceValidation.ValidateSegmentContent(
+                        generationDescription,
+                        cameraStylePrompt,
+                        out generationDescription,
+                        out cameraStylePrompt) is not null)
+                {
+                    return null;
+                }
+
+                result[index] = new SegmentContentRevisionDto(
+                    id,
+                    sequence,
+                    generationDescription,
+                    cameraStylePrompt);
+                index++;
+            }
+
+            return Array.AsReadOnly(result);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static SegmentContentRevisionDto? ParseSegmentContent(
+        string content,
+        SegmentDraftDto target)
+    {
+        try
+        {
+            using JsonDocument document = ParseDocument(content);
+            JsonElement root = document.RootElement;
+
+            if (!HasExactProperties(
+                    root,
+                    "generationDescription",
+                    "cameraStylePrompt") ||
+                !TryGetString(
+                    root,
+                    "generationDescription",
+                    out string generationDescription) ||
+                !TryGetString(
+                    root,
+                    "cameraStylePrompt",
+                    out string cameraStylePrompt) ||
+                ProjectWorkspaceValidation.ValidateSegmentContent(
+                    generationDescription,
+                    cameraStylePrompt,
+                    out generationDescription,
+                    out cameraStylePrompt) is not null)
+            {
+                return null;
+            }
+
+            return new SegmentContentRevisionDto(
+                target.Id,
+                target.Sequence,
+                generationDescription,
+                cameraStylePrompt);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
     private static IReadOnlyList<ReferenceAssetPromptDto>? ParseReferenceAssets(
         string content,
         IReadOnlyList<ShotDraftDto> sourceShots)
@@ -1326,6 +1563,74 @@ public sealed class OpenAiCompatibleProjectAgent :
                 shot.Description);
             writer.WriteString("prompt", shot.Prompt);
             writer.WriteEndObject();
+        }
+
+        writer.WriteEndArray();
+    }
+
+    private static void WriteSegments(
+        Utf8JsonWriter writer,
+        string propertyName,
+        IReadOnlyList<SegmentDraftDto> segments)
+    {
+        writer.WriteStartArray(propertyName);
+
+        foreach (SegmentDraftDto segment in segments)
+        {
+            WriteSegmentValue(writer, segment);
+        }
+
+        writer.WriteEndArray();
+    }
+
+    private static void WriteSegment(
+        Utf8JsonWriter writer,
+        string propertyName,
+        SegmentDraftDto segment)
+    {
+        writer.WriteStartObject(propertyName);
+        WriteSegmentProperties(writer, segment);
+        writer.WriteEndObject();
+    }
+
+    private static void WriteSegmentValue(
+        Utf8JsonWriter writer,
+        SegmentDraftDto segment)
+    {
+        writer.WriteStartObject();
+        WriteSegmentProperties(writer, segment);
+        writer.WriteEndObject();
+    }
+
+    private static void WriteSegmentProperties(
+        Utf8JsonWriter writer,
+        SegmentDraftDto segment)
+    {
+        writer.WriteString("id", segment.Id);
+        writer.WriteNumber("sequence", segment.Sequence);
+        writer.WriteNumber("startSeconds", segment.StartSeconds);
+        writer.WriteNumber("endSeconds", segment.EndSeconds);
+        writer.WriteString(
+            "generationDescription",
+            segment.GenerationDescription);
+        writer.WriteStartArray("shotSlices");
+
+        foreach (SegmentShotSliceDto slice in segment.ShotSlices)
+        {
+            writer.WriteStartObject();
+            writer.WriteNumber("shotSequence", slice.ShotSequence);
+            writer.WriteNumber("startSeconds", slice.StartSeconds);
+            writer.WriteNumber("endSeconds", slice.EndSeconds);
+            writer.WriteEndObject();
+        }
+
+        writer.WriteEndArray();
+        writer.WriteString("cameraStylePrompt", segment.CameraStylePrompt);
+        writer.WriteStartArray("referenceAssetIds");
+
+        foreach (Guid referenceAssetId in segment.ReferenceAssetIds)
+        {
+            writer.WriteStringValue(referenceAssetId);
         }
 
         writer.WriteEndArray();

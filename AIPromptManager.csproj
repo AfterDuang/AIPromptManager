@@ -12,11 +12,20 @@
     <ApplicationIcon>Assets\AIPromptManager.ico</ApplicationIcon>
     <Platforms>x86;x64;ARM64</Platforms>
     <RuntimeIdentifiers>win-x86;win-x64;win-arm64</RuntimeIdentifiers>
-    <PublishProfile>win-$(Platform).pubxml</PublishProfile>
     <UseWinUI>true</UseWinUI>
     <WinUISDKReferences>false</WinUISDKReferences>
     <EnableMsixTooling>true</EnableMsixTooling>
     <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <!--
+    Visual Studio imports the active launch profile from the per-user project file
+    inside Microsoft.Common.targets. Resolve Debug packaging immediately after that
+    import, but before the Windows App SDK/MSIX NuGet targets are evaluated.
+  -->
+  <PropertyGroup>
+    <_AipmOriginalCustomBeforeMicrosoftCommonTargets>$(CustomBeforeMicrosoftCommonTargets)</_AipmOriginalCustomBeforeMicrosoftCommonTargets>
+    <CustomBeforeMicrosoftCommonTargets>$(MSBuildProjectDirectory)\Properties\AIPromptManager.DebugLaunchProfile.targets</CustomBeforeMicrosoftCommonTargets>
   </PropertyGroup>
 
   <ItemGroup>

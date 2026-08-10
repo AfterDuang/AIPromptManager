@@ -1062,11 +1062,19 @@ public sealed partial class InMemoryProjectWorkspaceService
                     ProjectAgentTargetKind.Shot or
                     ProjectAgentTargetKind.ReferenceAsset or
                     ProjectAgentTargetKind.ShotStage or
-                    ProjectAgentTargetKind.ReferenceAssetStage,
+                    ProjectAgentTargetKind.ReferenceAssetStage or
+                    ProjectAgentTargetKind.Segment or
+                    ProjectAgentTargetKind.SegmentStage,
                 ProjectWorkspaceReopenTarget.ReferenceAssets =>
                     turn.Target.Kind is
                         ProjectAgentTargetKind.Shot or
-                        ProjectAgentTargetKind.ShotStage,
+                        ProjectAgentTargetKind.ShotStage or
+                        ProjectAgentTargetKind.Segment or
+                        ProjectAgentTargetKind.SegmentStage,
+                ProjectWorkspaceReopenTarget.Shots =>
+                    turn.Target.Kind is
+                        ProjectAgentTargetKind.Segment or
+                        ProjectAgentTargetKind.SegmentStage,
                 _ => false
             };
 
@@ -1078,14 +1086,17 @@ public sealed partial class InMemoryProjectWorkspaceService
                     ContextState =
                         ProjectAgentContextState.UpstreamInvalidated
                 };
+
+                turn = turn.State switch
+                {
+                    ProjectAgentTurnState.Requesting => ToStale(turn, now),
+                    ProjectAgentTurnState.ProposalReady =>
+                        ToExpired(turn, now),
+                    _ => turn
+                };
             }
 
-            conversation.Turns[index] = turn.State switch
-            {
-                ProjectAgentTurnState.Requesting => ToStale(turn, now),
-                ProjectAgentTurnState.ProposalReady => ToExpired(turn, now),
-                _ => turn
-            };
+            conversation.Turns[index] = turn;
         }
 
         document.AgentConversation =
@@ -1548,6 +1559,56 @@ public sealed partial class InMemoryProjectWorkspaceService
                     suppliedTarget.LabelSnapshot);
                 break;
 
+            case ProjectAgentTargetKind.Segment:
+                SegmentDraftDto? segment = current.Segments.FirstOrDefault(
+                    value => value.Id == suppliedTarget.SegmentId);
+
+                if (segment is null)
+                {
+                    return Error(
+                        ProjectWorkspaceErrorCode.SegmentNotFound,
+                        "要修订的段落不存在。");
+                }
+
+                if (current.Stage != ProjectWorkspaceStage.SegmentDraft ||
+                    current.Script is null ||
+                    !current.IsScriptFrozen ||
+                    !current.AreReferenceAssetsFrozen ||
+                    !current.AreShotsFrozen)
+                {
+                    return Error(
+                        ProjectWorkspaceErrorCode.UpstreamFrozen,
+                        "当前段落阶段不能通过 Agent 修订该段落。");
+                }
+
+                trustedTarget = new ProjectAgentTargetDto(
+                    ProjectAgentTargetKind.Segment,
+                    null,
+                    null,
+                    suppliedTarget.LabelSnapshot,
+                    segment.Id);
+                break;
+
+            case ProjectAgentTargetKind.SegmentStage:
+                if (current.Stage != ProjectWorkspaceStage.SegmentDraft ||
+                    current.Script is null ||
+                    !current.IsScriptFrozen ||
+                    !current.AreReferenceAssetsFrozen ||
+                    !current.AreShotsFrozen ||
+                    current.Segments.Count == 0)
+                {
+                    return Error(
+                        ProjectWorkspaceErrorCode.UpstreamFrozen,
+                        "当前段落阶段不能通过 Agent 批量修订。");
+                }
+
+                trustedTarget = new ProjectAgentTargetDto(
+                    ProjectAgentTargetKind.SegmentStage,
+                    null,
+                    null,
+                    suppliedTarget.LabelSnapshot);
+                break;
+
             default:
                 return Error(
                     ProjectWorkspaceErrorCode.InvalidAgentTarget,
@@ -1839,6 +1900,107 @@ public sealed partial class InMemoryProjectWorkspaceService
                     $"已准备 {validatedShots.Count} 个镜头及引用映射的阶段修订提案。");
             }
 
+            case ProjectAgentTargetKind.Segment:
+            {
+                SegmentDraftDto target = snapshot.Segments.First(value =>
+                    value.Id == prepared.Target.SegmentId);
+                ProjectContentAgentResult<SegmentContentRevisionDto> result =
+                    await _agent.ReviseSegmentAsync(
+                        snapshot.Script!,
+                        snapshot.Shots,
+                        snapshot.ReferenceAssets,
+                        snapshot.Segments,
+                        target,
+                        prepared.Instruction,
+                        prepared.ModelRequest,
+                        cancellationToken).ConfigureAwait(false);
+
+                if (!result.IsSuccess || result.Value is null)
+                {
+                    return GeneratedRevision.Failed(
+                        MapAgentError(result.Failure, prepared.ModelRequest));
+                }
+
+                SegmentContentRevisionDto content = result.Value;
+                SegmentDraftDto revised = target with
+                {
+                    GenerationDescription = content.GenerationDescription,
+                    CameraStylePrompt = content.CameraStylePrompt
+                };
+                SegmentDraftDto[] segments = snapshot.Segments.ToArray();
+                segments[target.Sequence - 1] = revised;
+
+                if (snapshot.MaxVideoGenerationDurationSeconds is not int
+                        maxDuration ||
+                    ProjectWorkspaceValidation.ValidateSegments(
+                        snapshot.ProjectId,
+                        segments,
+                        snapshot.Shots,
+                        snapshot.ReferenceAssets,
+                        maxDuration,
+                        out IReadOnlyList<SegmentDraftDto> validated)
+                    is not null ||
+                    ProjectWorkspaceValidation.SegmentsEqual(
+                        snapshot.Segments,
+                        validated))
+                {
+                    return GeneratedRevision.Failed(
+                        InvalidAgentResponse(
+                            "Agent 返回的段落修订无效或没有实际变化。"));
+                }
+
+                return GeneratedRevision.ForSegment(
+                    validated[target.Sequence - 1],
+                    $"已准备段落 {target.Sequence:00} 的修订提案。");
+            }
+
+            case ProjectAgentTargetKind.SegmentStage:
+            {
+                ProjectContentAgentResult<IReadOnlyList<
+                    SegmentContentRevisionDto>> result =
+                    await _agent.ReviseSegmentsAsync(
+                        snapshot.Script!,
+                        snapshot.Shots,
+                        snapshot.ReferenceAssets,
+                        snapshot.Segments,
+                        prepared.Instruction,
+                        prepared.ModelRequest,
+                        cancellationToken).ConfigureAwait(false);
+
+                if (!result.IsSuccess || result.Value is null)
+                {
+                    return GeneratedRevision.Failed(
+                        MapAgentError(result.Failure, prepared.ModelRequest));
+                }
+
+                IReadOnlyList<SegmentDraftDto> merged = MergeSegmentContent(
+                    snapshot.Segments,
+                    result.Value);
+
+                if (snapshot.MaxVideoGenerationDurationSeconds is not int
+                        maxDuration ||
+                    ProjectWorkspaceValidation.ValidateSegments(
+                        snapshot.ProjectId,
+                        merged,
+                        snapshot.Shots,
+                        snapshot.ReferenceAssets,
+                        maxDuration,
+                        out IReadOnlyList<SegmentDraftDto> validated)
+                    is not null ||
+                    ProjectWorkspaceValidation.SegmentsEqual(
+                        snapshot.Segments,
+                        validated))
+                {
+                    return GeneratedRevision.Failed(
+                        InvalidAgentResponse(
+                            "Agent 返回的段落阶段修订无效或没有实际变化。"));
+                }
+
+                return GeneratedRevision.ForSegmentStage(
+                    validated,
+                    $"已准备 {validated.Count} 个段落的阶段修订提案。");
+            }
+
             default:
                 return GeneratedRevision.Failed(
                     Error(
@@ -1944,6 +2106,48 @@ public sealed partial class InMemoryProjectWorkspaceService
             candidate.SetShots(shotStage);
             candidate.SetReferenceAssets(shotStageAssets);
         }
+        else if (generated.Segment is SegmentDraftDto segment)
+        {
+            if (current.Stage != ProjectWorkspaceStage.SegmentDraft ||
+                !current.AreShotsFrozen)
+            {
+                candidate = null;
+                return Error(
+                    ProjectWorkspaceErrorCode.WorkspaceChanged,
+                    "段落目标已不再可修订。");
+            }
+
+            int index = candidate.Segments.FindIndex(value =>
+                value.Id == segment.Id);
+
+            if (index < 0 ||
+                !ProjectWorkspaceValidation.SegmentStructureEquals(
+                    candidate.Segments[index],
+                    segment))
+            {
+                candidate = null;
+                return Error(
+                    ProjectWorkspaceErrorCode.WorkspaceChanged,
+                    "段落目标结构已发生变化。");
+            }
+
+            candidate.Segments[index] = CopySegment(segment);
+        }
+        else if (generated.SegmentStage is
+            IReadOnlyList<SegmentDraftDto> segmentStage)
+        {
+            if (current.Stage != ProjectWorkspaceStage.SegmentDraft ||
+                !current.AreShotsFrozen ||
+                !CanSaveSegmentDraft(current.Segments, segmentStage))
+            {
+                candidate = null;
+                return Error(
+                    ProjectWorkspaceErrorCode.WorkspaceChanged,
+                    "段落阶段结构已发生变化。");
+            }
+
+            candidate.SetSegments(segmentStage);
+        }
         else
         {
             candidate = null;
@@ -2040,7 +2244,9 @@ public sealed partial class InMemoryProjectWorkspaceService
         ReferenceAssetPromptDto? ReferenceAsset,
         IReadOnlyList<ShotDraftDto>? ShotStage,
         IReadOnlyList<ReferenceAssetPromptDto>? ReferenceAssetStage,
-        IReadOnlyList<ReferenceAssetPromptDto>? ShotStageReferenceAssets)
+        IReadOnlyList<ReferenceAssetPromptDto>? ShotStageReferenceAssets,
+        SegmentDraftDto? Segment = null,
+        IReadOnlyList<SegmentDraftDto>? SegmentStage = null)
     {
         public static GeneratedRevision Failed(ProjectWorkspaceError error)
         {
@@ -2131,6 +2337,40 @@ public sealed partial class InMemoryProjectWorkspaceService
                 referenceAssets);
         }
 
+        public static GeneratedRevision ForSegment(
+            SegmentDraftDto segment,
+            string summary)
+        {
+            return new GeneratedRevision(
+                null,
+                summary,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                segment,
+                null);
+        }
+
+        public static GeneratedRevision ForSegmentStage(
+            IReadOnlyList<SegmentDraftDto> segments,
+            string summary)
+        {
+            return new GeneratedRevision(
+                null,
+                summary,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                segments);
+        }
+
         public ProjectAgentRevisionProposalDto CreateProposal(
             Guid proposalId,
             Guid turnId,
@@ -2166,7 +2406,11 @@ public sealed partial class InMemoryProjectWorkspaceService
                 Shot,
                 ReferenceAsset,
                 proposedShotStage,
-                ReferenceAssetStage);
+                ReferenceAssetStage,
+                Segment,
+                SegmentStage is null
+                    ? null
+                    : new SegmentStageContentDto(SegmentStage));
         }
     }
 }

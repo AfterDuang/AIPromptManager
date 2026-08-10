@@ -71,12 +71,17 @@ public sealed partial class InMemoryProjectWorkspaceService :
 
         ProjectWorkspaceError? idError =
             ProjectWorkspaceValidation.ValidateProjectId(command.ProjectId);
+        ProjectWorkspaceError? maxDurationError =
+            ProjectWorkspaceValidation.ValidateVideoGenerationMaxDuration(
+                command.MaxVideoGenerationDurationSeconds,
+                required: false,
+                out int? commandMaxDuration);
 
-        if (idError is not null)
+        if (idError is not null || maxDurationError is not null)
         {
             return FailureForProjectAsync(
                 command.ProjectId,
-                idError,
+                idError ?? maxDurationError!,
                 cancellationToken);
         }
 
@@ -87,7 +92,8 @@ public sealed partial class InMemoryProjectWorkspaceService :
                 if (command.Stage != current.Stage ||
                     command.IsScriptFrozen != current.IsScriptFrozen ||
                     command.AreReferenceAssetsFrozen !=
-                        current.AreReferenceAssetsFrozen)
+                        current.AreReferenceAssetsFrozen ||
+                    command.AreShotsFrozen != current.AreShotsFrozen)
                 {
                     return Failure(
                         current,
@@ -102,13 +108,18 @@ public sealed partial class InMemoryProjectWorkspaceService :
                 IReadOnlyList<ReferenceAssetPromptDto> commandAssets =
                     command.ReferenceAssets ??
                     Array.Empty<ReferenceAssetPromptDto>();
+                IReadOnlyList<SegmentDraftDto> commandSegments =
+                    command.Segments ?? Array.Empty<SegmentDraftDto>();
+                candidate.MaxVideoGenerationDurationSeconds =
+                    commandMaxDuration;
 
                 switch (current.Stage)
                 {
                     case ProjectWorkspaceStage.Brief:
                         if (command.Script is not null ||
                             commandShots.Count != 0 ||
-                            commandAssets.Count != 0)
+                            commandAssets.Count != 0 ||
+                            commandSegments.Count != 0)
                         {
                             return Failure(
                                 current,
@@ -124,7 +135,8 @@ public sealed partial class InMemoryProjectWorkspaceService :
                                 current.Brief,
                                 StringComparison.Ordinal) ||
                             commandShots.Count != 0 ||
-                            commandAssets.Count != 0)
+                            commandAssets.Count != 0 ||
+                            commandSegments.Count != 0)
                         {
                             return Failure(current, UpstreamFrozen("Brief"));
                         }
@@ -142,7 +154,8 @@ public sealed partial class InMemoryProjectWorkspaceService :
                             !ProjectWorkspaceValidation.ScriptEquals(
                                 current.Script,
                                 command.Script) ||
-                            commandShots.Count != 0)
+                            commandShots.Count != 0 ||
+                            commandSegments.Count != 0)
                         {
                             return Failure(current, UpstreamFrozen("Script"));
                         }
@@ -173,7 +186,8 @@ public sealed partial class InMemoryProjectWorkspaceService :
                                 command.Script) ||
                             !ProjectWorkspaceValidation.ReferenceAssetsEqual(
                                 current.ReferenceAssets,
-                                commandAssets))
+                                commandAssets) ||
+                            commandSegments.Count != 0)
                         {
                             return Failure(
                                 current,
@@ -181,6 +195,42 @@ public sealed partial class InMemoryProjectWorkspaceService :
                         }
 
                         candidate.SetShots(commandShots);
+                        break;
+
+                    case ProjectWorkspaceStage.SegmentDraft:
+                        if (!string.Equals(
+                                commandBrief,
+                                current.Brief,
+                                StringComparison.Ordinal) ||
+                            current.Script is null ||
+                            command.Script is null ||
+                            !ProjectWorkspaceValidation.ScriptEquals(
+                                current.Script,
+                                command.Script) ||
+                            !ProjectWorkspaceValidation.ReferenceAssetsEqual(
+                                current.ReferenceAssets,
+                                commandAssets) ||
+                            !ProjectWorkspaceValidation.ShotsEqual(
+                                current.Shots,
+                                commandShots) ||
+                            commandMaxDuration !=
+                                current.MaxVideoGenerationDurationSeconds)
+                        {
+                            return Failure(current, UpstreamFrozen("Shots"));
+                        }
+
+                        if (!CanSaveSegmentDraft(
+                                current.Segments,
+                                commandSegments))
+                        {
+                            return Failure(
+                                current,
+                                Error(
+                                    ProjectWorkspaceErrorCode.InvalidSegments,
+                                    "普通草稿保存只能修改段落生成说明和镜头风格提示词。"));
+                        }
+
+                        candidate.SetSegments(commandSegments);
                         break;
 
                     default:
@@ -275,8 +325,10 @@ public sealed partial class InMemoryProjectWorkspaceService :
                 candidate.Script = generated;
                 candidate.Shots.Clear();
                 candidate.ReferenceAssets.Clear();
+                candidate.Segments.Clear();
                 candidate.IsScriptFrozen = false;
                 candidate.AreReferenceAssetsFrozen = false;
+                candidate.AreShotsFrozen = false;
 
                 if (ProjectWorkspaceValidation.ValidateWorkspace(
                         candidate.CreateSnapshot(),
@@ -393,7 +445,9 @@ public sealed partial class InMemoryProjectWorkspaceService :
                 candidate.SetReferenceAssets(validated);
                 candidate.IsScriptFrozen = true;
                 candidate.Shots.Clear();
+                candidate.Segments.Clear();
                 candidate.AreReferenceAssetsFrozen = false;
+                candidate.AreShotsFrozen = false;
                 await PersistAsync(document, candidate, token)
                     .ConfigureAwait(false);
                 return Success(candidate);
@@ -519,6 +573,133 @@ public sealed partial class InMemoryProjectWorkspaceService :
                 candidate.SetShots(validatedShots);
                 candidate.SetReferenceAssets(validatedAssets);
                 candidate.AreReferenceAssetsFrozen = true;
+                candidate.Segments.Clear();
+                candidate.AreShotsFrozen = false;
+                await PersistAsync(document, candidate, token)
+                    .ConfigureAwait(false);
+                return Success(candidate);
+            },
+            cancellationToken);
+    }
+
+    public Task<ProjectWorkspaceResult> GenerateSegmentBreakdownAsync(
+        GenerateSegmentBreakdownCommand command,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+
+        ProjectWorkspaceError? idError =
+            ProjectWorkspaceValidation.ValidateProjectId(command.ProjectId);
+        ProjectWorkspaceError? maxDurationError =
+            ProjectWorkspaceValidation.ValidateVideoGenerationMaxDuration(
+                command.MaxVideoGenerationDurationSeconds,
+                required: true,
+                out int? maxDuration);
+        ProjectWorkspaceError? shotsError =
+            ProjectWorkspaceValidation.ValidateShots(
+                command.CurrentShots,
+                out IReadOnlyList<ShotDraftDto> currentShots);
+
+        if (idError is not null ||
+            maxDurationError is not null ||
+            shotsError is not null ||
+            command.ExpectedWorkspaceRevision < 0)
+        {
+            return FailureForProjectAsync(
+                command.ProjectId,
+                idError ?? maxDurationError ?? shotsError ?? Error(
+                    ProjectWorkspaceErrorCode.InvalidRevisionRequest,
+                    "工作台版本无效。"),
+                cancellationToken);
+        }
+
+        return ExecuteForProjectAsync(
+            command.ProjectId,
+            async (document, current, token) =>
+            {
+                if (current.Stage != ProjectWorkspaceStage.ShotDraft ||
+                    current.Script is null ||
+                    !current.IsScriptFrozen ||
+                    !current.AreReferenceAssetsFrozen ||
+                    current.AreShotsFrozen ||
+                    current.Segments.Count != 0)
+                {
+                    return Failure(
+                        current,
+                        InvalidStage(
+                            "当前分镜阶段不能生成视频段落。"));
+                }
+
+                if (current.WorkspaceRevision !=
+                    command.ExpectedWorkspaceRevision)
+                {
+                    return Failure(
+                        current,
+                        Error(
+                            ProjectWorkspaceErrorCode.WorkspaceChanged,
+                            "工作台已发生变化，请查看最新内容后重试。"));
+                }
+
+                if (current.MaxVideoGenerationDurationSeconds !=
+                        maxDuration ||
+                    !ProjectWorkspaceValidation.ShotsEqual(
+                        current.Shots,
+                        currentShots))
+                {
+                    return Failure(
+                        current,
+                        Error(
+                            ProjectWorkspaceErrorCode.WorkspaceChanged,
+                            "用于生成段落的分镜或最大时长已发生变化。"));
+                }
+
+                IReadOnlyList<SegmentDraftDto> plan =
+                    SegmentPartitioner.Partition(
+                        command.ProjectId,
+                        current.Shots,
+                        current.ReferenceAssets,
+                        maxDuration!.Value);
+                ProjectContentAgentResult<
+                    IReadOnlyList<SegmentContentRevisionDto>> agentResult =
+                    await _agent.GenerateSegmentBreakdownAsync(
+                        current.Script,
+                        current.Shots,
+                        current.ReferenceAssets,
+                        plan,
+                        command.ModelRequest,
+                        token).ConfigureAwait(false);
+
+                if (!agentResult.IsSuccess || agentResult.Value is null)
+                {
+                    return Failure(
+                        current,
+                        MapAgentError(
+                            agentResult.Failure,
+                            command.ModelRequest));
+                }
+
+                IReadOnlyList<SegmentDraftDto> generated =
+                    MergeSegmentContent(plan, agentResult.Value);
+
+                if (ProjectWorkspaceValidation.ValidateSegments(
+                        current.ProjectId,
+                        generated,
+                        current.Shots,
+                        current.ReferenceAssets,
+                        maxDuration.Value,
+                        out IReadOnlyList<SegmentDraftDto> validated)
+                    is not null)
+                {
+                    return Failure(
+                        current,
+                        InvalidAgentResponse(
+                            "模型返回的段落生成内容无法形成有效工作台。"));
+                }
+
+                WorkspaceState candidate = current.Clone();
+                candidate.Stage = ProjectWorkspaceStage.SegmentDraft;
+                candidate.SetSegments(validated);
+                candidate.AreShotsFrozen = true;
                 await PersistAsync(document, candidate, token)
                     .ConfigureAwait(false);
                 return Success(candidate);
@@ -563,7 +744,8 @@ public sealed partial class InMemoryProjectWorkspaceService :
             {
                 if (current.Stage is not (
                         ProjectWorkspaceStage.ReferenceAssetsDraft or
-                        ProjectWorkspaceStage.ShotDraft))
+                        ProjectWorkspaceStage.ShotDraft or
+                        ProjectWorkspaceStage.SegmentDraft))
                 {
                     return Failure(
                         current,
@@ -674,7 +856,8 @@ public sealed partial class InMemoryProjectWorkspaceService :
             {
                 if (current.Stage is not (
                         ProjectWorkspaceStage.ReferenceAssetsDraft or
-                        ProjectWorkspaceStage.ShotDraft))
+                        ProjectWorkspaceStage.ShotDraft or
+                        ProjectWorkspaceStage.SegmentDraft))
                 {
                     return Failure(
                         current,
@@ -731,6 +914,97 @@ public sealed partial class InMemoryProjectWorkspaceService :
             cancellationToken);
     }
 
+    public Task<ProjectWorkspaceResult> ExportReferenceImageAsync(
+        ExportReferenceImageCommand command,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        ProjectWorkspaceError? idError =
+            ProjectWorkspaceValidation.ValidateProjectId(command.ProjectId);
+
+        if (idError is not null)
+        {
+            return FailureForProjectAsync(
+                command.ProjectId,
+                idError,
+                cancellationToken);
+        }
+
+        if (command.ReferenceAssetId == Guid.Empty)
+        {
+            return FailureForProjectAsync(
+                command.ProjectId,
+                Error(
+                    ProjectWorkspaceErrorCode.ReferenceAssetNotFound,
+                    "要导出参考图的设定不存在。"),
+                cancellationToken);
+        }
+
+        if (command.ReferenceImageId == Guid.Empty)
+        {
+            return FailureForProjectAsync(
+                command.ProjectId,
+                Error(
+                    ProjectWorkspaceErrorCode.ReferenceImageNotFound,
+                    "要导出的参考图不存在。"),
+                cancellationToken);
+        }
+
+        if (!CanWriteToDestination(command.Destination))
+        {
+            return FailureForProjectAsync(
+                command.ProjectId,
+                Error(
+                    ProjectWorkspaceErrorCode.StorageUnavailable,
+                    "无法写入所选的参考图导出位置。"),
+                cancellationToken);
+        }
+
+        return ExecuteForProjectAsync(
+            command.ProjectId,
+            async (_, current, token) =>
+            {
+                ReferenceAssetPromptDto? target =
+                    current.ReferenceAssets.FirstOrDefault(
+                        value => value.Id == command.ReferenceAssetId);
+
+                if (target is null)
+                {
+                    return Failure(
+                        current,
+                        Error(
+                            ProjectWorkspaceErrorCode.ReferenceAssetNotFound,
+                            "要导出参考图的设定不存在。"));
+                }
+
+                ReferenceImageAttachmentDto? image =
+                    target.ReferenceImages.FirstOrDefault(
+                        value => value.Id == command.ReferenceImageId);
+
+                if (image is null)
+                {
+                    return Failure(
+                        current,
+                        Error(
+                            ProjectWorkspaceErrorCode.ReferenceImageNotFound,
+                            "要导出的参考图不存在。"));
+                }
+
+                ProjectWorkspaceError? exportError =
+                    await CopyReferenceImageOriginalAsync(
+                        image,
+                        command.Destination,
+                        token).ConfigureAwait(false);
+
+                return exportError is null
+                    ? Success(current)
+                    : Failure(current, exportError);
+            },
+            cancellationToken);
+    }
+
     public Task<ProjectWorkspaceResult> ReopenStageAsync(
         ReopenProjectWorkspaceStageCommand command,
         CancellationToken cancellationToken = default)
@@ -780,23 +1054,29 @@ public sealed partial class InMemoryProjectWorkspaceService :
                     case ProjectWorkspaceReopenTarget.Script
                         when (current.Stage is
                             ProjectWorkspaceStage.ReferenceAssetsDraft or
-                            ProjectWorkspaceStage.ShotDraft) &&
+                            ProjectWorkspaceStage.ShotDraft or
+                            ProjectWorkspaceStage.SegmentDraft) &&
                             current.Script is not null:
                         clearsReferenceAssets = true;
                         candidate.Stage = ProjectWorkspaceStage.ScriptDraft;
                         candidate.Shots.Clear();
                         candidate.ReferenceAssets.Clear();
+                        candidate.Segments.Clear();
                         candidate.IsScriptFrozen = false;
                         candidate.AreReferenceAssetsFrozen = false;
+                        candidate.AreShotsFrozen = false;
                         break;
 
                     case ProjectWorkspaceReopenTarget.ReferenceAssets
-                        when current.Stage == ProjectWorkspaceStage.ShotDraft &&
+                        when (current.Stage is
+                            ProjectWorkspaceStage.ShotDraft or
+                            ProjectWorkspaceStage.SegmentDraft) &&
                             current.Script is not null &&
                             current.Shots.Count > 0:
                         candidate.Stage =
                             ProjectWorkspaceStage.ReferenceAssetsDraft;
                         candidate.Shots.Clear();
+                        candidate.Segments.Clear();
                         candidate.SetReferenceAssets(
                             candidate.ReferenceAssets.Select(value =>
                                 new ReferenceAssetPromptDto(
@@ -810,6 +1090,19 @@ public sealed partial class InMemoryProjectWorkspaceService :
                                     value.ReferenceImages)).ToArray());
                         candidate.IsScriptFrozen = true;
                         candidate.AreReferenceAssetsFrozen = false;
+                        candidate.AreShotsFrozen = false;
+                        break;
+
+                    case ProjectWorkspaceReopenTarget.Shots
+                        when current.Stage ==
+                            ProjectWorkspaceStage.SegmentDraft &&
+                            current.Script is not null &&
+                            current.Shots.Count > 0:
+                        candidate.Stage = ProjectWorkspaceStage.ShotDraft;
+                        candidate.Segments.Clear();
+                        candidate.IsScriptFrozen = true;
+                        candidate.AreReferenceAssetsFrozen = true;
+                        candidate.AreShotsFrozen = false;
                         break;
 
                     default:
@@ -1010,6 +1303,28 @@ public sealed partial class InMemoryProjectWorkspaceService :
         return true;
     }
 
+    private static bool CanSaveSegmentDraft(
+        IReadOnlyList<SegmentDraftDto> current,
+        IReadOnlyList<SegmentDraftDto> candidate)
+    {
+        if (current.Count != candidate.Count)
+        {
+            return false;
+        }
+
+        for (int index = 0; index < current.Count; index++)
+        {
+            if (!ProjectWorkspaceValidation.SegmentStructureEquals(
+                    current[index],
+                    candidate[index]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private static IReadOnlyList<ReferenceAssetPromptDto>
         MapReferenceAssetShotSequences(
             IReadOnlyList<ReferenceAssetPromptDto> assets,
@@ -1031,6 +1346,49 @@ public sealed partial class InMemoryProjectWorkspaceService :
                 mappings[asset.Id],
                 asset.Prompt,
                 asset.ReferenceImages)).ToArray());
+    }
+
+    private static IReadOnlyList<SegmentDraftDto> MergeSegmentContent(
+        IReadOnlyList<SegmentDraftDto> plan,
+        IReadOnlyList<SegmentContentRevisionDto> content)
+    {
+        if (plan.Count != content.Count)
+        {
+            return Array.Empty<SegmentDraftDto>();
+        }
+
+        Dictionary<Guid, SegmentContentRevisionDto> byId = [];
+
+        foreach (SegmentContentRevisionDto value in content)
+        {
+            if (value.Id == Guid.Empty || !byId.TryAdd(value.Id, value))
+            {
+                return Array.Empty<SegmentDraftDto>();
+            }
+        }
+
+        SegmentDraftDto[] merged = new SegmentDraftDto[plan.Count];
+
+        for (int index = 0; index < plan.Count; index++)
+        {
+            SegmentDraftDto segment = plan[index];
+
+            if (!byId.TryGetValue(
+                    segment.Id,
+                    out SegmentContentRevisionDto? value) ||
+                value.Sequence != segment.Sequence)
+            {
+                return Array.Empty<SegmentDraftDto>();
+            }
+
+            merged[index] = segment with
+            {
+                GenerationDescription = value.GenerationDescription,
+                CameraStylePrompt = value.CameraStylePrompt
+            };
+        }
+
+        return Array.AsReadOnly(merged);
     }
 
     private static bool ReferenceAssetImmutableFieldsEqual(
@@ -1123,6 +1481,26 @@ public sealed partial class InMemoryProjectWorkspaceService :
             Array.AsReadOnly(imageCopies));
     }
 
+    private static SegmentDraftDto CopySegment(SegmentDraftDto value)
+    {
+        SegmentShotSliceDto[] slices = value.ShotSlices
+            .Select(slice => new SegmentShotSliceDto(
+                slice.ShotSequence,
+                slice.StartSeconds,
+                slice.EndSeconds))
+            .ToArray();
+
+        return new SegmentDraftDto(
+            value.Id,
+            value.Sequence,
+            value.StartSeconds,
+            value.EndSeconds,
+            value.GenerationDescription,
+            Array.AsReadOnly(slices),
+            value.CameraStylePrompt,
+            Array.AsReadOnly(value.ReferenceAssetIds.ToArray()));
+    }
+
     private static ProjectWorkspaceResult Success(WorkspaceState state)
     {
         return new ProjectWorkspaceResult(
@@ -1139,6 +1517,201 @@ public sealed partial class InMemoryProjectWorkspaceService :
             false,
             state.CreateSnapshot(),
             error);
+    }
+
+    private static bool CanWriteToDestination(Stream? destination)
+    {
+        try
+        {
+            return destination is not null && destination.CanWrite;
+        }
+        catch (Exception exception)
+            when (ProjectStorageRootResolver.IsStorageException(exception) ||
+                exception is ObjectDisposedException)
+        {
+            return false;
+        }
+    }
+
+    private static async Task<ProjectWorkspaceError?>
+        CopyReferenceImageOriginalAsync(
+            ReferenceImageAttachmentDto image,
+            Stream destination,
+            CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        FileStream source;
+
+        try
+        {
+            source = new FileStream(
+                image.LocalPath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.Read,
+                bufferSize: 64 * 1024,
+                FileOptions.Asynchronous | FileOptions.SequentialScan);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception exception)
+            when (ProjectStorageRootResolver.IsStorageException(exception) ||
+                exception is ObjectDisposedException)
+        {
+            return Error(
+                ProjectWorkspaceErrorCode.ReferenceImageNotFound,
+                "参考图原文件缺失或无法读取。");
+        }
+
+        await using (source.ConfigureAwait(false))
+        {
+            try
+            {
+                if (source.Length != image.SizeBytes)
+                {
+                    return Error(
+                        ProjectWorkspaceErrorCode.ReferenceImageNotFound,
+                        "参考图原文件缺失或已发生变化，无法导出。");
+                }
+            }
+            catch (Exception exception)
+                when (ProjectStorageRootResolver.IsStorageException(exception) ||
+                    exception is ObjectDisposedException)
+            {
+                return Error(
+                    ProjectWorkspaceErrorCode.ReferenceImageNotFound,
+                    "参考图原文件缺失或无法读取。");
+            }
+
+            if (destination is FileStream destinationFile)
+            {
+                try
+                {
+                    string sourcePath = Path.GetFullPath(image.LocalPath);
+                    string destinationPath = Path.GetFullPath(
+                        destinationFile.Name);
+
+                    if (string.Equals(
+                            sourcePath,
+                            destinationPath,
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        return Error(
+                            ProjectWorkspaceErrorCode.StorageUnavailable,
+                            "导出位置不能覆盖项目中的参考图原文件。");
+                    }
+                }
+                catch (Exception exception)
+                    when (ProjectStorageRootResolver.IsStorageException(
+                        exception) || exception is ObjectDisposedException)
+                {
+                    return Error(
+                        ProjectWorkspaceErrorCode.StorageUnavailable,
+                        "无法访问所选的参考图导出位置。");
+                }
+            }
+
+            try
+            {
+                if (destination.CanSeek)
+                {
+                    destination.Position = 0;
+                    destination.SetLength(0);
+                }
+            }
+            catch (Exception exception)
+                when (ProjectStorageRootResolver.IsStorageException(exception) ||
+                    exception is ObjectDisposedException)
+            {
+                return Error(
+                    ProjectWorkspaceErrorCode.StorageUnavailable,
+                    "无法准备所选的参考图导出位置。");
+            }
+
+            byte[] buffer = new byte[64 * 1024];
+            long copiedBytes = 0;
+
+            while (true)
+            {
+                int bytesRead;
+
+                try
+                {
+                    bytesRead = await source.ReadAsync(
+                        buffer.AsMemory(),
+                        cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception exception)
+                    when (ProjectStorageRootResolver.IsStorageException(
+                        exception) || exception is ObjectDisposedException)
+                {
+                    return Error(
+                        ProjectWorkspaceErrorCode.ReferenceImageNotFound,
+                        "参考图原文件在导出期间无法读取。");
+                }
+
+                if (bytesRead == 0)
+                {
+                    break;
+                }
+
+                try
+                {
+                    await destination.WriteAsync(
+                        buffer.AsMemory(0, bytesRead),
+                        cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception exception)
+                    when (ProjectStorageRootResolver.IsStorageException(
+                        exception) || exception is ObjectDisposedException)
+                {
+                    return Error(
+                        ProjectWorkspaceErrorCode.StorageUnavailable,
+                        "写入参考图导出文件失败。");
+                }
+
+                copiedBytes += bytesRead;
+            }
+
+            if (copiedBytes != image.SizeBytes)
+            {
+                return Error(
+                    ProjectWorkspaceErrorCode.ReferenceImageNotFound,
+                    "参考图原文件在导出期间发生变化，导出未完成。");
+            }
+
+            try
+            {
+                await destination.FlushAsync(cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception exception)
+                when (ProjectStorageRootResolver.IsStorageException(exception) ||
+                    exception is ObjectDisposedException)
+            {
+                return Error(
+                    ProjectWorkspaceErrorCode.StorageUnavailable,
+                    "刷新参考图导出文件失败。");
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        return null;
     }
 
     private static ProjectWorkspaceError InvalidStage(string message)
@@ -1260,9 +1833,15 @@ public sealed partial class InMemoryProjectWorkspaceService :
 
         public List<ReferenceAssetPromptDto> ReferenceAssets { get; } = [];
 
+        public int? MaxVideoGenerationDurationSeconds { get; set; }
+
+        public List<SegmentDraftDto> Segments { get; } = [];
+
         public bool IsScriptFrozen { get; set; }
 
         public bool AreReferenceAssetsFrozen { get; set; }
+
+        public bool AreShotsFrozen { get; set; }
 
         public long WorkspaceRevision { get; set; }
 
@@ -1287,11 +1866,15 @@ public sealed partial class InMemoryProjectWorkspaceService :
                 IsScriptFrozen = workspace.IsScriptFrozen,
                 AreReferenceAssetsFrozen =
                     workspace.AreReferenceAssetsFrozen,
+                MaxVideoGenerationDurationSeconds =
+                    workspace.MaxVideoGenerationDurationSeconds,
+                AreShotsFrozen = workspace.AreShotsFrozen,
                 WorkspaceRevision = workspace.WorkspaceRevision
             };
 
             state.SetShots(workspace.Shots);
             state.SetReferenceAssets(workspace.ReferenceAssets);
+            state.SetSegments(workspace.Segments);
             return state;
         }
 
@@ -1325,6 +1908,16 @@ public sealed partial class InMemoryProjectWorkspaceService :
             }
         }
 
+        public void SetSegments(IReadOnlyList<SegmentDraftDto> values)
+        {
+            Segments.Clear();
+
+            foreach (SegmentDraftDto value in values)
+            {
+                Segments.Add(CopySegment(value));
+            }
+        }
+
         public ProjectWorkspaceDto CreateSnapshot()
         {
             ScriptDraftDto? scriptCopy = Script is null
@@ -1344,8 +1937,14 @@ public sealed partial class InMemoryProjectWorkspaceService :
                     ReferenceAssets
                         .Select(value => CopyReferenceAsset(value))
                         .ToArray()),
+                MaxVideoGenerationDurationSeconds,
+                Array.AsReadOnly(
+                    Segments
+                        .Select(value => CopySegment(value))
+                        .ToArray()),
                 IsScriptFrozen,
                 AreReferenceAssetsFrozen,
+                AreShotsFrozen,
                 WorkspaceRevision);
         }
     }

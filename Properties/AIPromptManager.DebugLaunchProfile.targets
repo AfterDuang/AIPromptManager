@@ -1,0 +1,77 @@
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug'
+                            and '$(PublishProfile)' == ''">
+    <!-- An explicit command-line/CI choice wins over local Visual Studio state. -->
+    <_AipmResolvedDebugLaunchMode
+        Condition="'$(AIPromptManagerDebugLaunchMode)' != ''">$(AIPromptManagerDebugLaunchMode)</_AipmResolvedDebugLaunchMode>
+
+    <!-- Visual Studio persists the selected launch profile in the per-user project file. -->
+    <_AipmResolvedDebugLaunchMode
+        Condition="'$(_AipmResolvedDebugLaunchMode)' == ''
+                   and '$(BuildingInsideVisualStudio)' == 'true'
+                   and '$(ActiveDebugProfile)' == 'AIPromptManager (Package)'">Package</_AipmResolvedDebugLaunchMode>
+    <_AipmResolvedDebugLaunchMode
+        Condition="'$(_AipmResolvedDebugLaunchMode)' == ''
+                   and '$(BuildingInsideVisualStudio)' == 'true'
+                   and '$(ActiveDebugProfile)' == 'AIPromptManager (Unpackaged)'">Unpackaged</_AipmResolvedDebugLaunchMode>
+
+    <!-- A clean checkout and ordinary CLI/CI Debug builds are deterministic unpackaged builds. -->
+    <_AipmResolvedDebugLaunchMode
+        Condition="'$(_AipmResolvedDebugLaunchMode)' == ''
+                   and '$(ActiveDebugProfile)' == ''">Unpackaged</_AipmResolvedDebugLaunchMode>
+    <_AipmResolvedDebugLaunchMode
+        Condition="'$(_AipmResolvedDebugLaunchMode)' == ''
+                   and '$(BuildingInsideVisualStudio)' != 'true'">Unpackaged</_AipmResolvedDebugLaunchMode>
+
+    <WindowsPackageType
+        Condition="'$(WindowsPackageType)' == ''
+                   and '$(_AipmResolvedDebugLaunchMode)' == 'Package'">MSIX</WindowsPackageType>
+    <WindowsPackageType
+        Condition="'$(WindowsPackageType)' == ''
+                   and '$(_AipmResolvedDebugLaunchMode)' == 'Unpackaged'">None</WindowsPackageType>
+
+    <!--
+      Package F5 uses single-project MSIX. Keep its package generation, but
+      place the generated test package under bin so ordinary debugging never
+      creates a project-root AppPackages folder.
+    -->
+    <AppxPackage
+        Condition="'$(_AipmResolvedDebugLaunchMode)' == 'Package'">true</AppxPackage>
+    <GenerateAppxPackageOnBuild
+        Condition="'$(_AipmResolvedDebugLaunchMode)' == 'Package'">true</GenerateAppxPackageOnBuild>
+    <AppxPackageDir
+        Condition="'$(_AipmResolvedDebugLaunchMode)' == 'Package'
+                   and '$(AppxPackageDir)' == ''">$(MSBuildProjectDirectory)\bin\$(Platform)\$(Configuration)\$(TargetFramework)\AppPackages\</AppxPackageDir>
+  </PropertyGroup>
+
+  <!-- Preserve the WinUI/MSIX hooks that already occupy CustomBeforeMicrosoftCommonTargets. -->
+  <Import Project="$(_AipmOriginalCustomBeforeMicrosoftCommonTargets)"
+          Condition="'$(_AipmOriginalCustomBeforeMicrosoftCommonTargets)' != ''
+                     and Exists('$(_AipmOriginalCustomBeforeMicrosoftCommonTargets)')" />
+
+  <!-- A profile change must invalidate Visual Studio's fast up-to-date result. -->
+  <ItemGroup Condition="'$(BuildingInsideVisualStudio)' == 'true'">
+    <UpToDateCheckInput
+        Include="$(MSBuildProjectFullPath).user"
+        Condition="Exists('$(MSBuildProjectFullPath).user')" />
+    <UpToDateCheckInput Include="$(MSBuildProjectDirectory)\Properties\launchSettings.json" />
+  </ItemGroup>
+
+  <Target Name="_ValidateAipmDebugLaunchMode"
+          BeforeTargets="PrepareForBuild"
+          Condition="'$(Configuration)' == 'Debug'
+                     and '$(PublishProfile)' == ''">
+    <Error
+        Condition="'$(_AipmResolvedDebugLaunchMode)' != 'Package'
+                   and '$(_AipmResolvedDebugLaunchMode)' != 'Unpackaged'"
+        Text="Invalid Debug launch mode '$(_AipmResolvedDebugLaunchMode)' (ActiveDebugProfile='$(ActiveDebugProfile)'). Select 'AIPromptManager (Package)' or 'AIPromptManager (Unpackaged)', or pass -p:AIPromptManagerDebugLaunchMode=Package|Unpackaged." />
+    <Error
+        Condition="'$(_AipmResolvedDebugLaunchMode)' == 'Package'
+                   and '$(WindowsPackageType)' != 'MSIX'"
+        Text="Package Debug requires WindowsPackageType=MSIX, but evaluated value is '$(WindowsPackageType)'." />
+    <Error
+        Condition="'$(_AipmResolvedDebugLaunchMode)' == 'Unpackaged'
+                   and '$(WindowsPackageType)' != 'None'"
+        Text="Unpackaged Debug requires WindowsPackageType=None, but evaluated value is '$(WindowsPackageType)'." />
+  </Target>
+</Project>
