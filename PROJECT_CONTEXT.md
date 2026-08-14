@@ -1,6 +1,6 @@
 # AIPromptManager 项目上下文
 
-最后更新：2026-08-09
+最后更新：2026-08-15
 
 ## 1. 项目目标与当前状态
 
@@ -18,7 +18,7 @@
 
 - 解决方案：`AIPromptManager.slnx`
 - 项目：`AIPromptManager.csproj`
-- 应用类型：WinUI 3 单项目桌面应用
+- 应用类型：WinUI 3 桌面应用；解决方案由托管主项目和 portable-only x64 原生薄启动器项目组成
 - 语言与运行时：C# / `.NET 8`
 - 目标框架：`net8.0-windows10.0.19041.0`
 - 最低 Windows 版本：`10.0.17763.0`
@@ -27,8 +27,8 @@
   - `Microsoft.WindowsAppSDK` 2.3.1
   - `Microsoft.Windows.SDK.BuildTools` 10.0.28000.2270
 - 启动配置：同一套 `Debug + x86/x64/ARM64` 同时支持 `AIPromptManager (Package)` 与 `AIPromptManager (Unpackaged)`，普通 Build/F5 不设置全局 `PublishProfile`。项目在 `.csproj.user` 已加载后按当前 `ActiveDebugProfile` 解析启动模式：Package 求值为 `WindowsPackageType=MSIX` 并生成/部署包清单，Unpackaged 求值为 `WindowsPackageType=None` 并由 Windows App SDK bootstrapper 启动；命令行/CI 的普通 Debug 默认为 Unpackaged，需要构建 Package Debug 时显式传入 `-p:AIPromptManagerDebugLaunchMode=Package`。Release 文件系统发布仍由对应 `pubxml` 独立控制
-- 发布配置：x86、x64、ARM64 文件系统发布配置仅在 Visual Studio 或命令行显式选择时加载；`win-x64.pubxml` 为免安装分发显式启用 `WindowsPackageType=None`、`.NET/Windows App SDK self-contained` 并关闭 trimming，避免当前存储 JSON 路径的 IL2026 裁剪风险
-- 当前切片没有新增 NuGet、项目、数据库、服务器、清单能力或发布设置。
+- 发布配置：x86、x64、ARM64 文件系统发布配置仅在 Visual Studio 或命令行显式选择时加载；`win-x64.pubxml` 为免安装分发生成微软 SDK 标准的 unpackaged、self-contained x64 应用，再由根目录薄启动器与原样 `runtime/` 载荷组装 layout v3；trimming、single-file 与 ReadyToRun 均关闭
+- portable AppHost 只改变 x64 免安装分发结构；未新增 NuGet、数据库、服务器、持久化 schema 或 MSIX 清单能力。
 
 ## 3. 已批准的产品与数据契约
 
@@ -56,7 +56,7 @@ Brief → ScriptDraft → ReferenceAssetsDraft → ShotDraft → SegmentDraft
 - `ScriptDraft`：剧本包含标题、1–600 秒时长和正文。
 - `ReferenceAssetsDraft`：每张参考图设定有稳定 Guid、连续序号、类型、名称、描述、生成提示词和 0–8 张参考图片；在分镜生成前来源镜头集合为空。
 - `ShotDraft`：每个镜头有独立卡片，包含连续序号、`start-ends` 时间范围、描述和镜头提示词。镜头必须从 0 秒开始、连续且无重叠地覆盖剧本总时长；生成分镜时同时生成参考设定使用映射并原子回填来源镜头。
-- `SegmentDraft`：用户在分镜阶段为当前项目填写 1–600 秒的视频模型单次生成上限；确定性分段器优先使用镜头边界，只在单镜头自身超过上限时创建内部切片，并生成连续覆盖整部短片的段落。段落卡持久化时间、镜头切片和 canonical 参考设定引用，只允许直接编辑生成描述与镜头风格提示词。
+- `SegmentDraft`：用户在分镜阶段为当前项目填写 1–600 秒的视频模型单次生成上限；确定性分段器优先使用镜头边界，只在单镜头自身超过上限时创建内部切片，并生成连续覆盖整部短片的段落。段落卡持久化时间、镜头切片和 canonical 参考设定引用，可直接编辑生成描述、画面段落和镜头风格提示词；画面段落作为独立内容保存，不改变切片结构。
 - 参考图设定类型包括 `Character`、`Outfit`、`Prop`、`Location`、`Vehicle`、`Creature`、`Graphic`、`VisualStyle` 和 `Other`。
 - 同一类型与名称按大小写无关去重；进入最终分镜阶段后，来源镜头必须存在、严格递增且不重复。
 - 参考图设定允许 0–100 项；0 项是合法完成态。
@@ -114,7 +114,7 @@ ReferenceAssetsDraft
 ### 3.5 项目持久化与兼容性
 
 - 当前项目格式为 schema v6。每个项目独占 `<ProjectRoot>\<ProjectId:N>\project.json`，上一份有效主文件通过正常原子替换保存在 `project.json.bak`。
-- Packaged 使用 `ApplicationData.Current.LocalFolder\Project`。Unpackaged 优先使用 `AppContext.BaseDirectory\Project`，不可写且没有需要保护的既有数据时回退到 `%LOCALAPPDATA%\AIPromptManager\Project`。
+- Packaged 使用 `ApplicationData.Current.LocalFolder\Project`。Unpackaged 优先使用由当前进程路径解析出的分发根 `Project`；layout v3 默认位置为 `<portable-root>\Project`，而不是 `runtime\Project`。该目录不可写且没有需要保护的既有数据时，回退到 `%LOCALAPPDATA%\AIPromptManager\Project`。
 - 临时文件与目标同目录；完整写入、`Flush(true)` 后使用 `File.Replace` 或 `File.Move` 原子提交。
 - schema v1–v5 使用各自只读兼容类型完成结构校验，再映射为当前内存状态；v4、v5 数字阶段均由独立旧枚举显式解码，不能直接按 v6 枚举反序列化。仅打开旧项目不会改写文件，第一次后续成功保存才写入 v6，并由正常替换流程把旧主文件保留为 `.bak`。
 - v5→v6 保持原 0–3 阶段，项目视频上限默认为空、段落为空且分镜未冻结；v1–v4 沿用原迁移语义后补齐相同默认值。v1/v2 的旧逐镜头图片提示词只参与旧格式完整性校验，不进入当前 v6 DTO、工作台 UI、Agent 输入或后续 v6 写回。
@@ -184,43 +184,55 @@ ReferenceAssetsDraft
 - 固定深色界面保持低对比层级、克制描边和青蓝交互强调；减少无意义的圆角容器嵌套，优先用留白、标题与分隔线表达二级层级。
 - 用户主动触发的页面和面板切换采用轻量的透明度与位移动效：快速 83ms、标准 167ms、强调 250ms，位移按卡片 4 DIP、页面 8 DIP、面板 24 DIP 分级；系统关闭动画时立即落到最终语义状态。
 - 主窗口左侧导航、工作台顶栏和底部状态栏统一使用 `RailBrush` 作为应用框架层；主内容继续使用 `ShellBrush`，不再把 Raised Card 表面扩张为全局导航背景。
+- 底部状态栏中央保留唯一的非阻塞应用提示槽 `Home.Status.Notice`：仅呈现当前活动工作台的参考图片拖入、导入和拖出状态，并按 `Accent / Success / Warning / Error / Neutral` 语义着色；文本保持单行截断，完整内容通过 Tooltip 与 UI Automation 暴露。离开工作台时清空，缓存的非活动工作台事件不得覆盖当前提示。需要用户处理的工作台错误继续由现有 `FeedbackInfoBar` 独占，不在底栏重复；该提示槽不保存历史、不排队，也不使用自动消失计时器。
 - `Brief` 阶段采用页面级初始创作层级：阶段标签、标题与说明直接位于页面内容区，下方只有一个 `Surface = 16` 的对话 Composer，不再套大尺寸外层 Card。默认 Agent 收起时，整组内容以 `WorkbenchContentHost` 主内容列为基准水平、垂直居中，内部文字保持左对齐；Agent 停靠展开时改以剩余主列居中，短窗口仍通过滚动访问输入和发送按钮。
 - `Brief` 阶段的 Agent 默认收起；用户手动展开后只显示“项目名 Agent”标题、模型服务状态和简短引导，隐藏当前上下文、项目历史、Agent 输入区和提案区。进入 `ScriptDraft` 及后续阶段后恢复现有完整 Agent 功能。
 - Agent 面板的模型服务“尚未验证 / 未配置 / 配置不可用”和锁定目标引导使用统一的深琥珀提醒面、1 DIP 警示描边与明确文字；正常请求和完成状态继续使用中性表面，模型请求失败仍由红色错误 `InfoBar` 表达，不能只靠颜色区分状态。
 
+### 3.10 参考图片双向拖放
+
+- 系统 Picker 与拖入统一保留 `StorageFile` 授予的访问能力，通过 `IReferenceImageImportSource.OpenReadAsync` 打开只读流；不得读取、保存或回退依赖 `StorageFile.Path`。因此本地文件、云盘占位文件、虚拟文件及 broker 授权文件只要系统仍允许打开流，就使用同一导入链路。
+- 单批最多接收 8 个输入，每张仅允许 PNG/JPG/JPEG、非空且不超过 15 MiB，并校验真实 PNG/JPEG 文件头。批次采用严格全有或全无语义：任一输入不是文件、扩展名不受支持、内容伪装、读取失败、取消或超过限制时，不导入该批次中的任何图片，也不修改项目 JSON 或 `WorkspaceRevision`。
+- 导入期间按完整内容 SHA-256 去重。与当前参考设定已有图片或同一批次内图片字节完全一致时自动跳过并报告数量，不占用 8 张上限；同名但内容不同的图片允许并存。全部输入均为重复时返回成功摘要，但不写盘、不递增修订号。
+- canonical 参考设定缩略图和段落卡展开区中的每张真实缩略图都可单张拖出；拖动源按 WinUI XAML 官方模式直接设置在显示内容的 `Image` 上，由 `CanDrag`、`DragStarting` 和 `DropCompleted` 构造文件 `DataPackage`。拖动图片不再嵌套于 `Button` 内容树，避免 `ButtonBase` 的按压/Click 处理抢占原生拖动手势；鼠标单击图片仍通过 `Tapped` 预览或切换当前图片，旁侧独立小按钮保留键盘和辅助技术入口。文件通过 `DataPackage.SetStorageItems` 交给 Shell，并使用系统默认拖动视觉，不依赖可选的 `DragUI.SetContentFromDataPackage`。拖出固定为 `Copy`，删除按钮与预览“下载…”入口保持原语义。
+- 外部 Shell 只接收由 `IReferenceImageDragExportService` 创建的临时普通文件，绝不接收项目附件原路径。临时副本先写入 `.partial`，校验长度并刷新后再提交；拖动完成后保留 10 分钟供 Shell 读取，取消或失败立即 best-effort 清理，超过 24 小时的 owned lease 可由安全 sweep 回收。拖出、完成回报与清理均不修改项目内容或修订号。
+- 临时清理只处理精确临时根下、具有有效 owner marker、稳定 Guid lease 且不包含 reparse point 的目录；无法证明归属时 fail closed。该功能不新增清单能力、NuGet、持久化 schema 或外部服务。
+
 ## 4. 主要实现边界
 
-- `Projects/ProjectContracts.cs`
+- `Application/Projects/ProjectContracts.cs`
   - 定义项目 DTO、普通创建与脚本创建命令、错误语义及 `IProjectService`。
-- `Projects/PersistentProjectService.cs`
+- `Application/Projects/PersistentProjectService.cs`
   - 实现项目中心普通创建、按脚本创建、列表、大小写无关重名校验和目录级删除。
-- `Projects/Storage/ProjectStorageModels.cs` / `ProjectJsonStore.cs`
+- `Infrastructure/ProjectPersistence/ProjectStorageModels.cs` / `ProjectJsonStore.cs`
   - 实现 schema v6、v1/v2/v3/v4/v5 独立只读兼容、原子 JSON、备份、持久 Agent turn、参考图片元数据、项目内附件与段落拆分数据存储。
-- `Storage/ApplicationStorageContracts.cs`
+- `Infrastructure/ApplicationStorage/ApplicationStorageContracts.cs`
   - 定义统一存储快照、Stage 命令、状态、稳定错误码和 `IApplicationStorageService`。
-- `Storage/ApplicationStorageService.cs`
+- `Infrastructure/ApplicationStorage/ApplicationStorageService.cs`
   - 管理固定 bootstrap、进程生命周期独占租约、默认/自定义 Store 路由、pending Stage、启动迁移提交、失败权威回读和 custom active 无回退状态。
-- `Storage/ApplicationStorageMigration.cs` / `WindowsStoragePath.cs`
+- `Infrastructure/ApplicationStorage/ApplicationStorageMigration.cs` / `WindowsStoragePath.cs`
   - 实现同级 staging、复制与 SHA-256 校验、既有兼容根继承、只读业务解析、owned final 崩溃恢复、精确 staging 清理，以及祖先 reparse 拒绝、最终物理路径、目录身份和排他创建。
-- `Workspaces/ProjectWorkspaceContracts.cs` / `ProjectAgentContracts.cs` / `ProjectWorkspaceValidation.cs`
-  - 定义四阶段状态、`WorkspaceRevision`、Agent 目标/turn/提案与 Prepare/Apply/Discard 接口、附件命令、回退命令和全部业务校验。
-- `Workspaces/InMemoryProjectWorkspaceService.cs` / `.AgentConversation.cs`
-  - 名称保留兼容性，实际以共享 `ProjectJsonStore` 为磁盘权威源；按项目串行化草稿保存、内容生成、确定性段落拆分、图片导入/移除、阶段回退和会话写入，并在进程内管理有 TTL 的候选提案；Agent 目标准备明确区分真实目标缺失与已存在目标被上游阶段锁定。
-- `Agents/OpenAiCompatibleProjectAgent.cs`
+- `Application/Workbench/Contracts/ProjectWorkspaceContracts.cs` / `ProjectAgentContracts.cs` 与 `Application/Workbench/ProjectWorkspaceValidation.cs`
+  - 定义四阶段状态、`WorkspaceRevision`、Agent 目标/turn/提案与 Prepare/Apply/Discard 接口、流式图片导入源、导入摘要、临时拖出 lease、附件命令、回退命令和全部业务校验。
+- `Application/Workbench/Services/InMemoryProjectWorkspaceService.cs` / `.AgentConversation.cs`
+  - 名称保留兼容性，实际以共享 `ProjectJsonStore` 为磁盘权威源；按项目串行化草稿保存、内容生成、确定性段落拆分、流式图片整批导入/去重/移除、阶段回退和会话写入，并在进程内管理有 TTL 的候选提案；Agent 目标准备明确区分真实目标缺失与已存在目标被上游阶段锁定。
+- `Application/Workbench/ReferenceImageDragExportService.cs`
+  - 按稳定项目/参考设定/图片 Id 重新定位附件，创建 Copy-only 临时导出 lease，并负责完成回报、宽限期和安全过期清理；不向 UI 暴露项目附件作为拖出文件。
+- `Application/Agents/OpenAiCompatibleProjectAgent.cs`
   - 生成脚本、去重后的参考图设定，再基于剧本与参考设定联合生成分镜和使用映射；段落时间结构由本地确定性分段器固定，Agent 只补充段落生成描述和镜头风格提示词。单卡或完整阶段修订只返回候选内容，结构化响应必须通过严格解析与业务校验，不能直接落盘目标修改。
-- `Presentation/ProjectWorkbenchViewModel.cs`
+- `Presentation/Workbench/ProjectWorkbenchViewModel.cs`
   - 映射临时剧本、真实项目、逐镜头卡片、canonical 参考设定、逐段落卡片、单卡/阶段互斥选择、Agent turn/完整提案预览、项目化 Agent 面板标题、`WorkspaceRevision`、附件预览、忙碌状态、自动保存和安全错误；统一计算 Agent 目标的 `Unavailable / Eligible / Locked` 状态，并在阶段回退后刷新会话和提案状态。
-- `Views/ProjectWorkbenchView.xaml` / `.xaml.cs`
-  - 呈现固定横向剧本/参考设定/分镜/段落拆分画布、三个水平居中的固定阶段连接器、逐参考设定/逐镜头/逐段落完整卡片、卡内多对多关联摘要、世界坐标点阵及视口边缘渐隐、四阶段卡片区虚线分组、缩放/平移 HUD、首次仅按横向宽度适配和固定选择描边。参考设定卡使用左侧文字、右侧媒体区，提供无裁切缩略图、拖放导入，以及按图片比例和当前工作台两轴 80% 上限重排的单实例模态覆盖层；段落卡显示只读时间、镜头切片和 canonical 参考设定，只开放两个生成文本字段。Agent 面板提供单卡或阶段完整候选、字段差异和增删摘要。该视图同时负责 `Brief` 页面级初始 Composer、以主内容视口为基准的水平/垂直居中、Agent 默认收起与精简内容、安全停靠并排、紧凑页脚和短窗口滚动兜底，以及支持快速反向动效且收起后完全退出布局的项目化 Agent 面板。`ScriptDraft` 及后续阶段还呈现锁定目标的原因、回退影响、琥珀警示面和可键盘访问的对应重新编辑入口。卡片在 `Loaded` 时登记稳定身份并清理同元素旧映射，`Unloaded` 时只按托管引用幂等移除，不再读取已脱树元素的 `DataContext`。
-- `Presentation/AppMotion.cs`
+- `Presentation/Workbench/ProjectWorkbenchView.xaml` / `.xaml.cs`
+  - 呈现固定横向剧本/参考设定/分镜/段落拆分画布、三个水平居中的固定阶段连接器、逐参考设定/逐镜头/逐段落完整卡片、卡内多对多关联摘要、世界坐标点阵及视口边缘渐隐、四阶段卡片区虚线分组、缩放/平移 HUD、首次仅按横向宽度适配和固定选择描边。参考设定卡使用左侧文字、右侧媒体区，提供无裁切缩略图、基于 `StorageFile` 流的严格整批拖入、canonical 与段落缩略图的 Copy-only 单图拖出，以及按图片比例和当前工作台两轴 80% 上限重排的单实例模态覆盖层；段落卡显示只读时间、镜头切片和 canonical 参考设定，并开放生成描述、画面段落和镜头风格提示词三个文本字段；画面段落通过 `VisualDescription` 独立持久化。Agent 面板提供单卡或阶段完整候选、字段差异和增删摘要。该视图同时负责 `Brief` 页面级初始 Composer、以主内容视口为基准的水平/垂直居中、Agent 默认收起与精简内容、安全停靠并排、紧凑页脚和短窗口滚动兜底，以及支持快速反向动效且收起后完全退出布局的项目化 Agent 面板。`ScriptDraft` 及后续阶段还呈现锁定目标的原因、回退影响、琥珀警示面和可键盘访问的对应重新编辑入口。卡片在 `Loaded` 时登记稳定身份并清理同元素旧映射，`Unloaded` 时只按托管引用幂等移除，不再读取已脱树元素的 `DataContext`。
+- `Presentation/Shared/AppMotion.cs`
   - 提供统一的 83/167/250ms 淡入位移、取消与快速反向语义，遵循系统 `AnimationsEnabled`；只接管自己创建的位移变换，并把 WinUI 默认单位矩阵视为无业务变换。
-- `MainWindow.xaml` / `.xaml.cs`
+- `Presentation/Shell/MainWindow.xaml` / `.xaml.cs`
   - 保留项目中心全部能力；增加固定“工作台”项、临时工作台缓存、临时剧本转为真实项目的回调、项目中心/工作台内容切换动效，以及四段底部状态的呈现和模型设置入口。
-- `Presentation/MainWindowViewModel.cs`
+- `Presentation/Shell/MainWindowViewModel.cs`
   - 维护项目集合、搜索、排序、计数、普通创建和删除，并汇总默认供应商/模型/验证状态、真实模型请求活动、项目数量和统一存储状态。
-- `SettingsWindow*`、`Views/SettingsView*`、`Presentation/SettingsViewModel.cs`
+- `Presentation/Shell/SettingsWindow*`、`Presentation/Settings/SettingsView*` 与 `SettingsViewModel.cs`
   - 负责带分类导航和切换动效的独立设置窗口、统一存储位置的选择/确认/重启状态、供应商空态与编辑器、显式连接测试及验证结果呈现，以及对 Storage 和 Provider 应用服务的 UI 编排；不直接读写 bootstrap、项目 JSON 或供应商密文。
-- `Providers/**`
+- `Application/Providers/**` 与 `Infrastructure/Providers/**`
   - 负责供应商配置、CurrentUser DPAPI 主备存储、只读迁移校验、五类协议的一次性连接探测，以及当前 OpenAI-compatible 工作台运行时。
 - `App.xaml.cs`
   - 启动时先初始化统一存储并持有应用实例租约；只有租约有效且存储路由确定后才创建项目服务、供应商服务、模型客户端和工作区服务。窗口关闭时释放模型客户端与存储租约。
@@ -231,6 +243,7 @@ ReferenceAssetsDraft
 
 ### 已验证
 
+- 参考图片双向拖放集成已显式执行 `Debug x64` 构建，产物位于 `bin\x64\Debug\net8.0-windows10.0.19041.0`，结果为 0 错误、0 警告。静态审查确认 Picker 与 Drop 不再读取 `StorageFile.Path`；整批输入先完成流式读取、大小/文件头校验和 SHA-256 去重后再一次提交；拖出只发布临时副本且固定为 Copy。用户真实鼠标复验发现旧缩略图 `Button` 无法开始拖出；现已把实际 `Image` 从 `Button` 内容树中拆出，增加稳定 `Tag` 源解析，并移除不参与文件传输、可能单独失败的 `DragUI.SetContentFromDataPackage` 装饰调用。此次未执行 ARM 构建，也未修改持久化 schema、应用清单或依赖；Explorer/桌面的真实鼠标拖出仍由用户在目标电脑验收。
 - 已通过 `vs_mcp_calvin` 核对正确解决方案为 `AIPromptManager.slnx`、启动项目为 `AIPromptManager.csproj`；完成 Brief 初始 Composer、分阶段 Agent 呈现及主内容视口居中修订后，VS 构建状态为 Done、失败项目数为 0，Error List 为 0 错误、0 警告。另显式执行 Debug x64 构建，结果为 0 错误、0 警告，并确认 x64 XBF 与 DLL 已刷新。
 - 所有打开文档均已保存，调试状态为 Design；本轮 QA 只启动并精确清理正确的 Debug x64 AppX 进程，最终 `AIPromptManager` 进程数为 0。`Nikki` 与 `Nikki2` 的主文件及备份在 QA 前后哈希、长度和时间戳均未变化。
 - 项目中心仍保留 `Home.Projects.Create`，固定“工作台”入口为独立的 `Home.Workbench.Open`；无当前项目时工作台只显示手工剧本卡，确认后按标题创建真实项目并拆分分镜。
@@ -269,7 +282,7 @@ ReferenceAssetsDraft
 - 附加安全矩阵的有效场景为 6/6 通过：`SUBST` 物理重叠被拒绝，dangling target/staging 不被覆盖或误删，owned staging 清理不触碰 foreign final，移除冲突后可重试成功。测试只使用 `C:\tmp` 下的全新 Guid 数据和假 API Key，未访问 LocalAppData、Nikki 或 Nikki2；约 256 MiB 的专用临时根已在精确路径校验后清理。
 - 五类供应商连接探测与验证状态持久化已完成集成：每次模型验证最多一次 HTTP 请求且无重试；响应上限为 64 KiB；只允许 HTTPS 或 loopback HTTP；验证前后均核对配置指纹，测试期间配置变化时不写入过期结果。Anthropic、Gemini、Azure、Ollama 与 OpenAI-compatible 的端点和成功包络均有独立解析，内容阻断、鉴权、权限、限流、超时、网络、端点/模型不存在和服务不可用等结果使用稳定错误语义。本地假 HTTP 批量矩阵 5/5 通过：三模型全成功、部分失败均按保存顺序发出 3 次请求并仅提交一次聚合结果；用户取消和配置变化分别在 2 次、1 次请求后保持零提交；v2 默认模型迁移保持其他模型未验证。该矩阵未访问真实外部模型，也未改写用户供应商配置。
 - 设置窗口运行态已通过 VS 调试上下文核对：已保存的 `DeepSeek / deepseek-v4-flash` 显示“配置 · 已保存”“连接 · 尚未验证”，验证卡片可见、测试按钮可用，模型、延迟、验证时间和说明字段均按未验证状态显示；`Settings.Provider.ConfigurationStatus`、`Settings.Provider.Verification.Status`、`Settings.Provider.Verification.Card` 与 `Settings.Provider.Verification.Test` 四个稳定 AutomationId 均存在。本轮未点击测试按钮，未发送真实外部模型请求，也未修改用户供应商配置。
-- 主窗口底部状态栏运行态已通过 VS 调试上下文核对：默认模型显示 `DeepSeek / deepseek-v4-flash · 尚未验证`，请求状态为“模型请求空闲”，项目数为“2 个项目”，存储状态为“项目与供应商配置保存到自定义位置”；四段分别保留 `Home.Status.Model`、`Home.Status.Runtime`、`Home.Status.Projects`、`Home.Status.Storage`。模拟请求状态映射覆盖单请求、多请求、最近失败和空闲；500 DIP 响应式状态下四个语义父元素仍存在，次要文本按契约折叠。
+- 主窗口底部状态栏运行态已通过 VS 调试上下文核对：默认模型显示 `DeepSeek / deepseek-v4-flash · 尚未验证`，请求状态为“模型请求空闲”，项目数为“2 个项目”，存储状态为“项目与供应商配置保存到自定义位置”；四个常驻状态项分别保留 `Home.Status.Model`、`Home.Status.Runtime`、`Home.Status.Projects`、`Home.Status.Storage`，中央按需提示槽使用 `Home.Status.Notice`。模拟请求状态映射覆盖单请求、多请求、最近失败和空闲；500 DIP 响应式状态下四个常驻语义父元素仍存在，次要文本按契约折叠。
 - 最终 Debug x64 clean rebuild 已通过：VS 输出为 `1 成功，0 失败，0 最新，0 已跳过`，`build_status` 为 Done 且 FailedProjects=0，生成 `bin\x64\Debug\net8.0-windows10.0.19041.0\win-x64\AIPromptManager.dll`。当前 VS Error List 仍显示一组与实际已保存源码和成功编译冲突的旧设计时诊断，判定为未刷新的诊断缓存，不作为编译结果。
 - 关闭期 `Microsoft.UI.Xaml.dll` 的 `0xc000027b` / JIT 竞态已进一步收敛为“视觉树卸载或 VS 终止调试后，动画取消注册、迟到 Loaded/Unloaded/SizeChanged/ViewChanged、对话框或计时器继续触碰 XAML”。`AppMotion.AbandonForTeardown` 只从活动表移除并完成托管任务，不调用 `Storyboard.Stop` 或读写依赖属性；主窗口、设置窗口、设置页和工作台均先建立 teardown gate、放弃活动动画并解绑托管事件，再取消生命周期操作，Owner close 不再提前清空视觉树。该次冻结快照的 Debug x64 构建为 `Done`、`FailedProjects=0`，Build 输出 `1 成功、0 失败`；当时仍存在的 `SettingsView._isLeaveDialogOpen` 未使用警告已在后续关闭链收口中删除。UI Automation 当前冻结快照通过“设置有未保存修改后 VS debugger_stop”8/8（最后 3 次从停止前开始每 50 ms 采样）、“设置刚显示即正常关闭主窗口”5/5、“直接正常关闭主窗口”3/3，以及“独立开关设置 5 次、每轮主窗口仍可用后退出”5/5；受监测的停止调试与普通关闭全过程均未观察到 `vsjitdebugger`，20:15 之后无新增 AIPromptManager Application Error、.NET Runtime 或 WER 事件。测试未保存配置、未点击连接测试且未触发真实模型请求。该结论只对应当时冻结快照；用户随后在同日 22:06、22:07 和 22:09 再次复现相同异常，不能继续把该矩阵视为当前关闭链路已通过。
 
@@ -284,11 +297,13 @@ ReferenceAssetsDraft
 - 2026-08-09 参考图片单图预览已从 `ContentDialog` 改为工作台根布局中的唯一模态覆盖层：宽、高分别以当前可用区 80% 为上限，按图片固有比例计算图像宿主，窗口 `SizeChanged`/`XamlRoot.Changed` 只重算同一实例；加载、失败、下载、Esc、焦点恢复和 owner teardown 均受统一 gate 保护。VS MCP 项目构建为 `Done`、`FailedProjects=0`、Error List 0/0，显式 Debug x64 构建为 0 错误、0 警告。独立 QA 按最新 WinSta0 规则动态发现 self-contained x64 运行实例 PID 46100、HWND `0x1D0F74`，`AutomationElement.FromHandle` 第 1/5 次成功；运行树中预览 Overlay、Panel、Content 均恰好 1 个，Panel 为 1054×817、相对 1409×1021 Overlay 高度约 80%，中心误差不超过 0.5 px，994×559 横图使用 `Uniform` 完整显示且无裁切、拉伸或偏移。下载与关闭按钮可达，关闭后 Overlay 数量为 0；`PrintWindow` 截图已实际检查。测试前后 8 个项目主文件、备份和附件的路径、长度、时间戳及 SHA-256 均一致，未下载、导入、删除或发送模型请求。窗口缩放后的同实例重排、下载取消/字节一致性及预览打开时 owner-close 仍待专项复验。
 - 2026-08-09 工作流 v6 已增加 `SegmentDraft`：分镜阶段保存当前项目的视频模型单次生成上限，确定性分段器按“最少段数、平方差均衡、前段较长”的顺序规划连续段落，仅在超长单镜头内部切片；Agent 只填写和修订段落生成描述与镜头风格提示词。成功生成后分镜冻结，重新编辑分镜清空段落但保留分镜、参考设定、图片和项目上限。段落单卡与整个阶段均支持两段式 Agent 提案，结构字段不可由 Agent 改写。schema v6 使用独立 v5 类型显式迁移，旧项目只读打开不改盘。主 Agent 与独立 QA 的 Debug x64 构建均通过，最终结果为 0 错误、0 警告；分段、原子性和兼容读取代码门禁通过，运行态 UIA 与隔离迁移写回矩阵仍按下方边界待补。
 - 2026-08-09 Debug 双启动模式已修复：先前把整个 Debug 固定为 `WindowsPackageType=None`，虽然消除了普通 Unpackaged F5 的 `REGDB_E_CLASSNOTREG`，却使 `AIPromptManager (Package)` 无法生成 `AppxManifest.xml` 并触发 `DEP1560`。当前 `Properties/AIPromptManager.DebugLaunchProfile.targets` 在 `.csproj.user` 之后读取 `ActiveDebugProfile`，先解析 Package=`MSIX` / Unpackaged=`None`，再显式续接原有 WinUI 与 MSIX `CustomBeforeMicrosoftCommonTargets` 导入链，避免覆盖 SDK/NuGet 注入的构建逻辑；未知 VS profile 会在 `PrepareForBuild` 前失败并给出明确错误。主 Agent 已在同一 `Debug x64` 下分别执行 Clean、构建和真实 VS F5：Package 生成精确路径 `bin\x64\Debug\net8.0-windows10.0.19041.0\AppxManifest.xml` 并从 `AppX\AIPromptManager.exe` 持续运行，Unpackaged 显式编译为 0 错误、0 警告并从普通 `AIPromptManager.exe` 持续运行；对应 Unpackaged 时间窗没有新的 `REGDB_E_CLASSNOTREG`、`0xe0434352` 或 AIPromptManager Application 事件。Package Debug 仍使用官方 `GenerateAppxPackageOnBuild=true`，但 `AppxPackageDir` 已重定向到 `bin\<Platform>\<Configuration>\<TFM>\AppPackages\`，不再在项目根生成或展示 `AppPackages`；原有约 399.5 MB 的 x64/ARM64 根目录测试包已安全删除，多架构项目与发布配置保持不变。显式 x64 Package 构建已确认 MSIX 写入重定向目录且项目根目录保持不存在，结果为 0 错误、1 条缺少 `mspdbcmf.exe` 因而未生成符号包的环境警告。portable profile 继续独立使用 self-contained，不受启动 profile 切换影响。
-- 2026-08-09 段落卡已按批准的紧凑结构重排：卡片固定为 640 DIP、20 DIP 内边距，标题、时间范围与“选择”按钮同排；生成描述、画面段落和镜头风格提示词均为随内容自然撑高且无内部滚动的文本框，其中画面段落只读、可聚焦和复制，只投影时间切片与 `Shot.Description`，不再显示 `Shot.Prompt`。段落底部的关联参考设定改为“本段参考素材”单项展开列表：行头显示类型标记、名称、canonical 参考设定编号/类型和真实图片数量；同一段落最多展开一项，展开区直接显示 canonical 顺序首张参考图、文件名、像素尺寸、预览同步状态或缺图提示，并可复用现有大图 overlay。展开、收起和打开大图不会切换或清空 Agent 目标，也不会滚动、聚焦或平移工作区；参考设定重建、图片替换或删除后的表现信息继续从同一 canonical ViewModel 同步。段落根卡和选择按钮都携带稳定 `SegmentId`，选择按钮、卡体 Tapped 和文本框 GotFocus 不再依赖模板运行时 `DataContext`；卡体在 `Loaded` 时用 `AddHandler(TappedEvent, ..., handledEventsToo: true)` 捕获已被子级文本框处理的点击，按钮来源也会先终止冒泡，避免外层画布随后清空目标。`Unloaded`、视觉树 teardown、owner close 和 `Dispose` 均会解绑。后续段落生成和单卡/阶段修订提示词要求生成描述保持一至三句、镜头风格只写镜头语言，并禁止在可见正文中复述 Guid、内部字段、完整镜头 Prompt 或参考设定 Prompt；既有项目文本不会被静默清洗。VS MCP 项目构建为 `Done`、`FailedProjects=0`，显式 `Debug x64` 构建为 0 错误、0 警告；XAML XML、事件闭合和差异空白检查均通过。此次参考素材展开列表已通过静态 QA；由于当次 VS 启动未保留可关联进程，运行态 UIA 与截图验收仍待在可持续运行的 Debug x64 实例上补齐。
+- 2026-08-09 段落卡已按批准的紧凑结构重排：卡片固定为 640 DIP、20 DIP 内边距，标题、时间范围与“选择”按钮同排；生成描述、画面段落和镜头风格提示词均为随内容自然撑高且无内部滚动的文本框，其中画面段落现绑定段落级 `VisualDescription`，可直接编辑、复制并进入现有 500 ms 自动保存；新段落和旧 v6 缺字段项目仍按时间切片与 `Shot.Description` 生成原有默认文本，用户修改不会回写 `ShotSlices`、`Shot.Description` 或 `Shot.Prompt`。段落底部的关联参考设定改为“本段参考素材”单项展开列表：行头显示类型标记、名称、canonical 参考设定编号/类型和真实图片数量；同一段落最多展开一项，展开区直接显示 canonical 顺序首张参考图、文件名、像素尺寸、预览同步状态或缺图提示，并可复用现有大图 overlay。展开、收起和打开大图不会切换或清空 Agent 目标，也不会滚动、聚焦或平移工作区；参考设定重建、图片替换或删除后的表现信息继续从同一 canonical ViewModel 同步。段落根卡和选择按钮都携带稳定 `SegmentId`，选择按钮、卡体 Tapped 和文本框 GotFocus 不再依赖模板运行时 `DataContext`；卡体在 `Loaded` 时用 `AddHandler(TappedEvent, ..., handledEventsToo: true)` 捕获已被子级文本框处理的点击，按钮来源也会先终止冒泡，避免外层画布随后清空目标。`Unloaded`、视觉树 teardown、owner close 和 `Dispose` 均会解绑。后续段落生成和单卡/阶段修订提示词要求生成描述保持一至三句、镜头风格只写镜头语言，并禁止在可见正文中复述 Guid、内部字段、完整镜头 Prompt 或参考设定 Prompt；既有项目文本不会被静默清洗。VS MCP 项目构建为 `Done`、`FailedProjects=0`，显式 `Debug x64` 构建为 0 错误、0 警告；XAML XML、事件闭合和差异空白检查均通过。此次参考素材展开列表已通过静态 QA；由于当次 VS 启动未保留可关联进程，运行态 UIA 与截图验收仍待在可持续运行的 Debug x64 实例上补齐。
 - 2026-08-10 段落参考素材展开区已补齐 canonical 多图浏览：0–8 张图片按稳定顺序显示缩略图，切换仅改变该段落卡的当前预览，不改变 Agent 目标或画布位置；主图、文件名、尺寸、同步状态、预览按钮及其 AutomationName 均随当前图片更新，折叠再展开保留选择。展开详情改用 `x:Load`，折叠时真实卸载包含主图与缩略图列表的视觉子树；owner close 会在 teardown gate 前同步折叠所有段落参考素材。独立 QA 在同一 `Debug x64` Package PID 44456 / HWND `0x4210B8` 中确认“暖暖”显示 2 张缩略图、切换 `Head2.png` 后显示 `3000 × 3000` 与“已同步 · 可用”、折叠卸载、重开选择保持和单实例大图预览均通过；保持 accordion 展开后正常关闭，精确 PID/时间窗内 Application Error、.NET Runtime 与 WER 匹配事件均为 0，未再出现 `Microsoft.UI.Xaml.dll` 的 `0xc000027b`。测试前后项目 JSON、备份和附件的路径、长度、时间戳与 SHA-256 均一致，未保存项目、修改附件、下载图片或发送模型请求。
+- 2026-08-15 段落“画面段落”已从只读投影升级为段落级可编辑内容 `VisualDescription`：`ShotSlices` 继续只保存镜头序号与时间边界，文本编辑不解析或修改结构，也不回写上游分镜描述；新段落沿用原格式生成默认文本，旧 schema v6 缺失字段时在读取验证前确定性派生并在下次保存写入，schema 版本保持 v6。文本框使用 TwoWay/PropertyChanged 并复用 500 ms 自动保存；Agent 单卡与整阶段修订仍只修改生成描述和镜头风格提示词，并显式保留人工画面段落。VS MCP 项目构建为 `Done`、`FailedProjects=0`；显式 `Debug x64 --no-restore` 构建为 0 错误、0 警告。真实输入、重开回读与提案保留由用户进行视觉与交互验收。
 
 ### 尚未验证
 
+- 真实鼠标从 Explorer、桌面或云盘拖入，以及从 canonical/段落缩略图拖回 Explorer 或桌面的端到端 Shell 手势由用户执行；重点覆盖 PNG/JPEG 合法批次、PNG+TXT 混合批次零导入、相同图片重复跳过、同名不同内容并存、取消拖出以及目标复制后的字节一致性。当前构建与代码审查不能替代这些跨电脑、跨 Shell 的真实手势验证。
 - 段落拆分阶段的独立 QA 已完成代码门禁：Debug x64 构建为 0 错误、0 警告；`15+15`、`10+10+10`、超长单镜头 `6+6+2`、连续覆盖、稳定 Id、均衡和平局规则均通过当前编译产物验证，静态审查未发现 P0–P2。按最新 WinSta0 流程已取得真实 UIA 根和工作台截图；前三阶段按钮运行时可达，`Workbench.Shots.SelectStage` 单次 Invoke 后等待 1.2 秒仍保持“已选择为 Agent 当前上下文”，未被画布清除；最大秒数输入、错误区和段落生成入口也已在运行树中定位。真实 v5 文件只读打开期间用户数据哈希保持不变；隔离 v5 首次保存写 v6/`.bak` 字节证据、失败注入的真实磁盘零部分写入，以及依赖合法 `SegmentDraft` 夹具的第四阶段按钮、段落卡、Agent 段落上下文、编辑/回退/提案与完整四阶段截图仍待隔离环境补测，且不得消费真实模型或改写用户现有项目。
 - 段落选择与关联参考设定跳转已在同一 VS `Debug x64` Package 进程中通过限定运行复验：动态发现 PID 48296、HWND `0x8D09D6`，`AutomationElement.FromHandle` 第 1 次成功；单次 Invoke 段落 01 的“选择”按钮并等待 1.2 秒后，卡片名称保持“已选择为 Agent 当前上下文”，文本框取得焦点后选择仍保留。点击“关联参考设定：人 暖暖”后，Agent 目标切换到 canonical `参考图设定 01`，对应卡片进入可见区且 `IsOffscreen=false`。两次 `PrintWindow` 均得到 1770×1140 截图并已实际检查：段落阶段和目标卡为青蓝选择态，参考设定跳转后 canonical 卡片高亮可见。该复验没有保存文本、调用模型、导入/删除/下载图片或关闭产品窗口；普通鼠标点击卡片空白区域的指针手势仍应由人工补一次，但其显式 Id 路由已完成静态核对。
 - 当前工作台会话模型/思考选择与连接状态圆点仍待可见桌面的限定运行复验：需覆盖保存态绿色、dirty 后列表/编辑器同时灰、取消后恢复，以及工作台切换 provider/model/reasoning 后 `Home.Status.Model` 即时更新、返回项目中心恢复设置默认、重新进入缓存 View 保留当前会话、进程重启恢复设置默认。复验不得保存供应商配置、点击连接测试或发送任何模型请求，并应保留 UI Automation 与 PrintWindow 证据。
@@ -333,6 +348,35 @@ ReferenceAssetsDraft
 - 自动化测试结构和发布质量门禁。
 
 ## 7. 开发协作
+
+### 2026-08-13 Phase 2 工程分层与发布收口
+
+- 托管应用继续保持一个 WinUI 3 `csproj`，源码已移动到真实物理分层：`Application/**` 承载用例、契约和业务校验，`Infrastructure/**` 承载项目 JSON、应用数据位置、供应商安全存储和运行时集成，`Presentation/**` 承载 Shell、Settings、Workbench 与共享表现基础设施。解决方案另含 portable-only 的 x64 薄启动器项目 `AppHost/AppHost.vcxproj`；它不承载业务逻辑。namespace、公开类型名、XAML `x:Class` 和持久化 schema 均保持不变。
+- 设置页把供应商编辑选项、模型草稿、供应商列表项和连接验证呈现拆到独立职责文件；工作台把执行状态、模型选择、Agent 提案展示类型以及 10 个镜头/参考设定/段落 item 与 occurrence 表现类型拆到 `Presentation/Workbench/Items/**`。主工作台 ViewModel 已由约 6400 行降至约 4800 行；该批只做机械移动，不改变绑定和业务语义。
+- `ProjectStorageModels.cs` 已按 current schema、Legacy V5/V4/V3/V2/V1 和 `ProjectJsonSerializerContext` 拆为七个职责文件；39 个持久化类型、成员顺序、JSON 标注与六组 source-generator 入口保持原样。该拆分不改变 schema v1-v6、迁移规则或写盘格式。
+- `ProjectJsonStore` 的进一步 partial 拆分曾在机械迁移时暴露 Unicode 转码风险，已完整恢复到 schema v6 的单文件权威实现；没有为追求文件数量而保留损坏或假兼容代码。后续只有在能保持原始字节并独立构建时再继续拆分。
+- Visual Studio 的 `win-x64` Folder Publish profile 让 `PublishDir` 与 `PublishUrl` 统一指向 `bin/AIPromptManager-win-x64/publish`，并通过 .NET SDK 的 `ResolvedFileToPublish` 文件图直接生成 layout v3：SDK 发布项在复制前映射到 `runtime/`，根目录加入薄启动器、文档和 SHA，不再经过 `obj/portable/win-x64/raw` 或第二套目录发布器。`DeleteExistingFiles=false` 用于保护运行后可能出现的安装旁 `Project/`；该目录不属于发布资产，也不会进入正式 ZIP。x86/ARM64 暂未声明支持 layout v3。
+- 已批准的 1.2.0 分发顺序为“正式签名 MSIX 主发布、portable ZIP 备用”。签名渠道、生产 Publisher 与可信证书尚未冻结前，不得把 unsigned/test-signed MSIX 当作正式资产；当前 GitHub workflow 仍只实现 portable，MSIX 主发布链必须在签名渠道确认后补齐并独立验收。
+- 段落卡选择已改为由 `ItemsRepeater.ElementPrepared`、`ElementIndexChanged` 和 `ElementClearing` 维护当前 realized 元素与稳定 `SegmentId` 的双向映射，不再把回收元素的 `Loaded`、`Tag` 或旧索引作为身份权威。独立 QA 在同一 Debug x64 运行实例中验证段落 01/02 依次选择和画布垂直滚动 `0 → 100 → 0` 后再次选择均正确互斥，不再出现点击 01 高亮 02 的反转。
+- `Segment` / `SegmentStage` 提案应用使用专用原位投影：先验证目标、非段落内容深等值、全部段落结构及单卡非目标内容，再仅更新 `GenerationDescription` 与 `CameraStylePrompt`。该路径不清空或重建 `Segments`、参考设定、图片附件或 `BitmapImage`，因此保持 accordion 展开项、当前图片和已解码缩略图，消除提案应用造成的空图重载闪烁；真实上游结构变化仍走完整工作区重建。最终显式 `Debug x64` 构建为 0 错误、0 警告，QA 复审未发现新的 P0–P2。受“不得发送模型请求或改写真实项目”约束，真实提案应用瞬间的逐帧闪烁仍由人工回归补充验证。
+- 工作台参考图片的常驻预览改为最长边不超过 640 physical pixels 的等比缩略图，原始像素尺寸由 `BitmapDecoder` 独立读取并继续显示；大图覆盖层每次打开单独读取原文件，关闭、切图、视图卸载或窗口退出时取消迟到结果并清空全分辨率 `Image.Source`，不把原图位图长期保存在附件 ViewModel。canonical 参考设定负责释放其附件 VM，完整工作区替换和最终退出均先释放段落借用关系再释放图片；下载、拖入与拖出仍使用项目内原文件。卡片选择触发的多项 `PropertyChanged` 通过同一 `DispatcherQueue` turn 合并为最多一轮全页视觉刷新，保留 ItemsRepeater 元素准备/清理时的即时选择同步。该性能修复已通过 VS 项目构建和显式 `Debug x64` 构建，均为 0 错误、0 警告；反复选择段落卡、稳定期内存、预览释放和 VS 黄色诊断事件仍以本轮独立运行 QA 结果为准。
+- 段落、镜头、参考设定和阶段的 Agent 目标切换使用独立的轻量视觉刷新：仅更新选择描边、Agent 上下文/锁定提示及相关 UIA 属性，不再进入整页 `UpdateVisualState`，因此不会因卡片选择重建世界坐标点阵、重新执行首次画布适配或重绘包含缩略图的段落卡背景。同一目标的重复点击保持无操作；段落 realized 元素映射仅由 `ItemsRepeater.ElementPrepared / ElementIndexChanged / ElementClearing` 生命周期维护，不在每次选择时重新注册事件。该修复已通过 VS 项目构建及显式 `Debug x64` 构建，均为 0 错误、0 警告；反复选择的内存曲线和瞬态缩略图视觉由后续独立 QA 复验。
+- 参考图片常驻呈现进一步按用途隔离：每个 canonical 图片附件分别维护最长边 192 physical pixels 的稳定缩略图源和 640 physical pixels 的稳定详情图源，两者各自独立解码且成功后只赋值一次；全分辨率 overlay 继续使用第三份按需临时图源。canonical 与段落卡的小图统一绑定缩略图源，段落当前主图只绑定详情图源；最多 8 张的小画廊使用非虚拟化 `VariableSizedWrapGrid`，外层段落 `ItemsRepeater` 与详情 `x:Load` 内存边界保持不变。段落引用图片集合按稳定图片 Id 原位增删、替换和移动，不再通过 `Clear` 制造瞬时空集合；重复选择同一图片保持无操作，只有当前图片实例实际变化时才通知主图和元数据。该结构性修复未改持久化、拖放或下载契约，已通过 VS 项目构建及显式 `Debug x64 --no-restore` 构建，均为 0 错误、0 警告；缩略图视觉稳定性由用户人工验收。
+- 参考图片传输提示已从工作台顶部迁入主窗口底栏中央 `Home.Status.Notice`；旧 `Workbench.ReferenceAssets.Images.TransferStatus` 与 `ReferenceImageTransferStatusVisibility` 已移除。`MainWindow` 只订阅并呈现当前活动工作台，删除项目、切回项目中心和窗口关闭路径会清空或成对退订；本地错误继续由工作台 `FeedbackInfoBar` 独占。两份 XAML 均通过 XML 解析；显式清理旧 x64 XAML 生成物后，`dotnet build --no-restore -c Debug -p:Platform=x64` 为 0 错误、0 警告。VS MCP 本轮仍错误映射到 ARM64，因此未将其作为 x64 验收，也未启动 ARM 产物；底栏实际像素和导入结果展示由用户人工复验。
+
+- 工作台画布现在由唯一的 `CanvasViewportFrame` 管理固定四边：Frame 不再叠加外边距，只使用 8 DIP 实布局 `Padding` 与 `ShellBrush` 背景；点阵层、`WorkflowScrollViewer` 和 HUD 位于同一 Frame 内，点阵与 ScrollViewer 自身 `Margin=0`，HUD 使用 10 DIP 内距以保持原有约 18 DIP 的右下位置。先前覆盖内容和滚动条的四向渐变层及相关主题资源已删除；响应式布局也不再同步多份 viewport Margin。`WorkflowStack` 的世界内容边距与 HUD 尾距继续独立承担滚动内容语义，不再被解释为固定视口边缘。`CanvasViewportMetrics` 优先使用最终 `ViewportWidth / ViewportHeight`；停靠 Agent 由 Grid 自然扣除，覆盖 Agent 只按相对画布的真实遮挡范围和 Frame 内距扣除。普通按钮、键盘与滚轮缩放保持当前 `VerticalOffset`，只围绕横向锚点调整 `HorizontalOffset`，避免缩放操作无意把顶部内容推离视口；显式纵向滚动、平移、重置、适配和 `BringIntoView` 语义保持不变。最终四边像素一致性、200% 缩放及 Agent 展开/收起状态由用户人工验收。
+
+### 2026-08-12 版本 1.2.0 与 portable 发布契约
+
+- 应用语义版本统一为 `1.2.0`，程序集、文件、Package identity 与应用 manifest 使用四段式 `1.2.0.0`；正式 tag 必须为 `v1.2.0`，GitHub Actions 会在发布前严格核对 tag 与项目版本。
+- 版本 1.2.0 的第一批整理只删除全仓确认零引用且不承担迁移兼容的代码，并把参考图片文件存储从 `ProjectJsonStore.cs` 机械拆到同一命名空间下的独立文件；随后 Phase 2 已按上节完成物理分层和首批表现类型拆分。schema v1-v6、错误枚举与数据兼容入口保持不变。
+- `Properties/PublishProfiles/win-x86.pubxml`、`win-x64.pubxml` 和 `win-arm64.pubxml` 进入版本控制并保留多架构发布能力；第一轮结构化分发只验收 Release x64。`win-x64` 显式使用 `WindowsPackageType=None`、`SelfContained=true`、`UseAppHost=true`、`WindowsAppSDKSelfContained=true`，并关闭 trimming、single-file 与 ReadyToRun。
+- `Properties/AIPromptManager.PortablePublish.targets` 扩展标准 .NET SDK Publish 文件图并直接生成 layout v3；`scripts/Write-PortableChecksums.ps1` 只负责发布项 SHA，`scripts/Test-PortablePublishLayout.ps1` 只负责最终目录校验和外部 metadata。`scripts/Publish-Portable.ps1` 是本地与 CI 共用的外层入口，每次使用独立干净 staging 调用同一个 `win-x64` profile，再生成 `AIPromptManager-1.2.0-win-x64-portable.zip`、外部 `.zip.sha256` 和 `package-metadata.json`。
+- portable ZIP 根只允许 `AIPromptManager.exe`、`README.md`、`LICENSE.txt`、`SHA256SUMS.txt` 与 `runtime/`。根 EXE 通过 `CreateProcessW` 启动 `runtime/AIPromptManager.exe`，成功后立即退出；内层是 SDK 生成的标准 unpackaged、self-contained WinUI 3 应用，全部 DLL、WinMD、PRI、Assets 与语言资源保持发布时的相对布局。默认 Unpackaged 项目数据根为外层发布目录下的 `Project/`，而不是 `runtime/Project/`；它不进入发行包。
+- 先前尝试的同进程自制 `hostfxr` 宿主与官方 WinUI single-file 探针均在创建可见窗口前失败，已从正式链路移除；layout v3 不再重排 WinUI/.NET 载荷，也不让根进程加载 CoreCLR 或 WinUI。
+- layout v3 已通过 Visual Studio 发布页的真实 `Release x64 / win-x64` Publish：页面显示最终目标 `bin/AIPromptManager-win-x64/publish`，发布 1 成功/0 失败，Error List 为 0 错误/0 警告；最终目录含 508 个 `runtime/` 文件、根目录无 DLL/PDB，511 条内部 SHA 全部通过。外层打包入口生成 87,469,213 字节的 `AIPromptManager-1.2.0-win-x64-portable.zip`，SHA-256 为 `e3ccd1a611a4983408e82b49fcd1dd84594f719842a1a5b137c9c8afe2cfe024`，schema/layout metadata 均为 v3。独立 QA 在有效 WinSta0 桌面从根启动器启动：根进程约 13 ms 退出 0，唯一 `runtime/AIPromptManager.exe` 子进程持续存活且可响应，真实 WinUI HWND、项目中心 UIA 与 1770×1140 PrintWindow 通过，测试时间窗无 Application Error/.NET Runtime/WER，用户数据前后哈希不变；单独直启内层 EXE 与设置页运行态版本文本未在本轮继续扩展验证，两个 EXE 的静态 FileVersion 均为 1.2.0.0。
+- GitHub Actions 手动运行只上传最终 ZIP；tag 运行上传同一个 ZIP 与外部 SHA-256 到 GitHub Release。workflow artifact 使用单文件直传，下载后不再额外套一层 ZIP。
+- 先前 VS Release 发布中的多组 CS1061 均确认来自设计时 XAML 编译与真实 Build/Publish 共享 `XamlSaveStateFile.xml`，使旧 `*.g.cs` 被错误判定为最新；当前 XAML 与 ViewModel 不含这些失配绑定。项目在 `DesignTimeMarkupCompilationCT` 与 `MarkupCompilePass1/2` 的 target 边界分别选择独立的设计时/正式构建 saved-state 文件，保留增量编译且不再依赖人工删除 `obj`，也不添加只为兼容旧生成代码的假属性。
 
 ### 2026-08-09 Package / Unpackaged 调试产物切换
 

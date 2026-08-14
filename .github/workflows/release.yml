@@ -24,76 +24,107 @@ jobs:
         with:
           dotnet-version: "8.0.x"
 
-      - name: Restore
-        run: dotnet restore .\AIPromptManager.csproj -r win-x64
+      - name: Setup Visual Studio MSBuild
+        uses: microsoft/setup-msbuild@v2
 
-      - name: Publish portable x64
-        run: >
-          dotnet publish .\AIPromptManager.csproj
-          -c Release
-          -r win-x64
-          --self-contained true
-          -p:Platform=x64
-          -p:WindowsPackageType=None
-          -p:WindowsAppSDKSelfContained=true
-          -p:PublishSingleFile=false
-          -p:PublishTrimmed=false
-          -o .\bin\AIPromptManager-win-x64\publish
-
-      - name: Validate and package
+      - name: Validate project and tag version
+        id: version
         shell: pwsh
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          $publish = Join-Path $env:GITHUB_WORKSPACE "bin\AIPromptManager-win-x64\publish"
-
-          $requiredFiles = @(
-            "AIPromptManager.exe",
-            "AIPromptManager.dll",
-            "AIPromptManager.pri",
-            "Microsoft.UI.Xaml.dll",
-            "Microsoft.WindowsAppRuntime.dll"
+          [xml] $project = Get-Content ".\AIPromptManager.csproj"
+          $versionValues = @(
+            $project.Project.PropertyGroup |
+              ForEach-Object {
+                if ($null -ne $_.Version) {
+                  ([string] $_.Version).Trim()
+                }
+              } |
+              Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
           )
 
-          foreach ($file in $requiredFiles) {
-            $filePath = Join-Path $publish $file
-
-            if (-not (Test-Path $filePath)) {
-              throw "Missing required publish file: $file"
-            }
+          if ($versionValues.Count -ne 1) {
+            throw "AIPromptManager.csproj must contain exactly one non-empty Version value; found $($versionValues.Count)."
           }
 
-          New-Item `
-            -ItemType Directory `
-            -Force `
-            -Path ".\artifacts" | Out-Null
+          $version = $versionValues[0]
 
-          $zip = ".\artifacts\AIPromptManager-win-x64-portable.zip"
+          if ($version -notmatch '^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$') {
+            throw "AIPromptManager.csproj Version '$version' is not a stable semantic version."
+          }
 
-          Compress-Archive `
-            -Path "$publish\*" `
-            -DestinationPath $zip `
-            -Force
+          if ($env:REF_TYPE -eq 'tag' -and $env:REF_NAME -cne "v$version") {
+            throw "Tag '$env:REF_NAME' does not match project version 'v$version'."
+          }
 
-          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "version=$version" >> $env:GITHUB_OUTPUT
 
-          "$hash  AIPromptManager-win-x64-portable.zip" |
-            Set-Content "$zip.sha256"
+      - name: Restore win-x64
+        run: dotnet restore .\AIPromptManager.csproj -r win-x64
 
-      - name: Upload workflow artifact
-        uses: actions/upload-artifact@v4
+      - name: Publish and package portable x64
+        id: package
+        shell: pwsh
+        run: |
+          .\scripts\Publish-Portable.ps1 -NoRestore
+
+          $metadataPath = Join-Path $env:GITHUB_WORKSPACE "artifacts\package-metadata.json"
+          $metadata = Get-Content -LiteralPath $metadataPath -Raw | ConvertFrom-Json
+
+          if ($metadata.version -cne '${{ steps.version.outputs.version }}') {
+            throw "Package metadata version '$($metadata.version)' does not match the validated project version."
+          }
+
+          if ($metadata.runtimeIdentifier -cne 'win-x64') {
+            throw "Unexpected packaged runtime '$($metadata.runtimeIdentifier)'."
+          }
+
+          if ($metadata.schemaVersion -ne 3 -or $metadata.layoutVersion -ne 3) {
+            throw "Unexpected portable metadata schema/layout '$($metadata.schemaVersion)/$($metadata.layoutVersion)'; expected '3/3'."
+          }
+
+          if ($metadata.deploymentModel -cne 'launcher-runtime-folder' -or
+              $metadata.rootEntry -cne 'AIPromptManager.exe' -or
+              $metadata.innerExecutable -cne 'runtime/AIPromptManager.exe') {
+            throw 'Portable package metadata does not match the approved launcher/runtime layout.'
+          }
+
+          $zipPath = Join-Path $env:GITHUB_WORKSPACE $metadata.zipPath
+          $sha256Path = Join-Path $env:GITHUB_WORKSPACE $metadata.sha256Path
+
+          if (-not (Test-Path -LiteralPath $zipPath -PathType Leaf) -or
+              -not (Test-Path -LiteralPath $sha256Path -PathType Leaf)) {
+            throw 'The portable ZIP or its SHA-256 file is missing.'
+          }
+
+          $actualHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualHash -cne $metadata.sha256) {
+            throw 'The final portable ZIP hash does not match package-metadata.json.'
+          }
+
+          "zipPath=$zipPath" >> $env:GITHUB_OUTPUT
+          "sha256Path=$sha256Path" >> $env:GITHUB_OUTPUT
+
+      - name: Upload portable ZIP
+        uses: actions/upload-artifact@v7
         with:
-          name: AIPromptManager-win-x64-portable
-          path: bin/AIPromptManager-win-x64/publish/
+          path: ${{ steps.package.outputs.zipPath }}
+          archive: false
           if-no-files-found: error
 
       - name: Create GitHub Release
-        if: github.ref_type == 'tag'
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          ZIP_PATH: ${{ steps.package.outputs.zipPath }}
+          SHA256_PATH: ${{ steps.package.outputs.sha256Path }}
         run: |
           gh release create "${{ github.ref_name }}" `
-            ".\artifacts\AIPromptManager-win-x64-portable.zip" `
-            ".\artifacts\AIPromptManager-win-x64-portable.zip.sha256" `
+            $env:ZIP_PATH `
+            $env:SHA256_PATH `
             --verify-tag `
             --generate-notes `
             --title "${{ github.ref_name }}"

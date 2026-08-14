@@ -1,0 +1,123 @@
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <_AipmPortableIntermediateDir>$(MSBuildProjectDirectory)\obj\portable\win-x64\msbuild</_AipmPortableIntermediateDir>
+    <_AipmPortableChecksumInput>$(_AipmPortableIntermediateDir)\checksum-input.txt</_AipmPortableChecksumInput>
+    <_AipmPortableChecksumFile>$(_AipmPortableIntermediateDir)\SHA256SUMS.txt</_AipmPortableChecksumFile>
+    <_AipmPortableLauncher>$(MSBuildProjectDirectory)\AppHost\bin\Release\AIPromptManager.exe</_AipmPortableLauncher>
+  </PropertyGroup>
+
+  <!--
+    Shape the SDK publish item graph after every WinUI/.NET publish item has
+    been computed, but before the SDK performs its normal incremental copy.
+    Visual Studio, MSBuild and CI therefore share one PublishDir and one file
+    graph; no raw directory or second directory publisher is involved.
+  -->
+  <Target
+    Name="BuildAipmPortableLauncher"
+    Condition="'$(MSBuildProjectName)' == 'AIPromptManager'
+               and '$(DesignTimeBuild)' != 'true'
+               and '$(IsCrossTargetingBuild)' != 'true'
+               and '$(AipmPortablePublish)' == 'true'
+               and '$(Configuration)' == 'Release'
+               and '$(Platform)' == 'x64'
+               and '$(RuntimeIdentifier)' == 'win-x64'">
+    <MSBuild
+      Projects="$(MSBuildProjectDirectory)\AppHost\AppHost.vcxproj"
+      Targets="Build"
+      Properties="Configuration=Release;Platform=x64" />
+    <Error
+      Condition="!Exists('$(_AipmPortableLauncher)')"
+      Text="Portable launcher was not produced: $(_AipmPortableLauncher)" />
+  </Target>
+
+  <Target
+    Name="ShapeAipmPortablePublishItems"
+    AfterTargets="ComputeFilesToPublish"
+    BeforeTargets="CopyFilesToPublishDirectory"
+    DependsOnTargets="BuildAipmPortableLauncher"
+    Condition="'$(MSBuildProjectName)' == 'AIPromptManager'
+               and '$(DesignTimeBuild)' != 'true'
+               and '$(IsCrossTargetingBuild)' != 'true'
+               and '$(AipmPortablePublish)' == 'true'
+               and '$(Configuration)' == 'Release'
+               and '$(Platform)' == 'x64'
+               and '$(RuntimeIdentifier)' == 'win-x64'
+               and '$(WindowsPackageType)' == 'None'
+               and '$(AppxPackage)' != 'true'
+               and '$(PublishSingleFile)' != 'true'
+               and '$(PublishAot)' != 'true'">
+    <Error
+      Condition="'$(PublishDir)' == ''"
+      Text="Portable PublishDir must be set." />
+    <Error
+      Condition="'$(AipmPortableMetadataPath)' == ''"
+      Text="AipmPortableMetadataPath must be set." />
+    <Error
+      Condition="!Exists('$(MSBuildProjectDirectory)\README.md')"
+      Text="Portable README is missing." />
+    <Error
+      Condition="!Exists('$(MSBuildProjectDirectory)\LICENSE.txt')"
+      Text="Portable license is missing." />
+
+    <ItemGroup>
+      <ResolvedFileToPublish
+        Remove="@(ResolvedFileToPublish)"
+        Condition="'%(ResolvedFileToPublish.Extension)' == '.pdb'" />
+      <_AipmRuntimePublishItems Remove="@(_AipmRuntimePublishItems)" />
+      <_AipmRuntimePublishItems Include="@(ResolvedFileToPublish)" />
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" />
+      <ResolvedFileToPublish Include="@(_AipmRuntimePublishItems)">
+        <RelativePath>runtime\%(_AipmRuntimePublishItems.RelativePath)</RelativePath>
+      </ResolvedFileToPublish>
+      <ResolvedFileToPublish Include="$(_AipmPortableLauncher)">
+        <RelativePath>AIPromptManager.exe</RelativePath>
+        <CopyToPublishDirectory>Always</CopyToPublishDirectory>
+        <IsKeyOutput>true</IsKeyOutput>
+      </ResolvedFileToPublish>
+      <ResolvedFileToPublish Include="$(MSBuildProjectDirectory)\README.md">
+        <RelativePath>README.md</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      </ResolvedFileToPublish>
+      <ResolvedFileToPublish Include="$(MSBuildProjectDirectory)\LICENSE.txt">
+        <RelativePath>LICENSE.txt</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      </ResolvedFileToPublish>
+    </ItemGroup>
+
+    <MakeDir Directories="$(_AipmPortableIntermediateDir)" />
+    <WriteLinesToFile
+      File="$(_AipmPortableChecksumInput)"
+      Lines="@(ResolvedFileToPublish->'%(FullPath)|%(RelativePath)')"
+      Overwrite="true"
+      Encoding="UTF-8" />
+    <Exec
+      Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\scripts\Write-PortableChecksums.ps1&quot; -InputManifestPath &quot;$(_AipmPortableChecksumInput)&quot; -OutputPath &quot;$(_AipmPortableChecksumFile)&quot;" />
+    <ItemGroup>
+      <ResolvedFileToPublish Include="$(_AipmPortableChecksumFile)">
+        <RelativePath>SHA256SUMS.txt</RelativePath>
+        <CopyToPublishDirectory>Always</CopyToPublishDirectory>
+      </ResolvedFileToPublish>
+    </ItemGroup>
+  </Target>
+
+  <Target
+    Name="ValidateAipmPortablePublishLayout"
+    AfterTargets="CopyFilesToPublishDirectory"
+    DependsOnTargets="ShapeAipmPortablePublishItems"
+    Condition="'$(MSBuildProjectName)' == 'AIPromptManager'
+               and '$(DesignTimeBuild)' != 'true'
+               and '$(IsCrossTargetingBuild)' != 'true'
+               and '$(AipmPortablePublish)' == 'true'
+               and '$(Configuration)' == 'Release'
+               and '$(Platform)' == 'x64'
+               and '$(RuntimeIdentifier)' == 'win-x64'">
+    <PropertyGroup>
+      <_AipmPublishDirWithoutTrailingSlash>$([System.Text.RegularExpressions.Regex]::Replace('$(PublishDir)', '[\\/]+$', ''))</_AipmPublishDirWithoutTrailingSlash>
+    </PropertyGroup>
+    <Exec
+      Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\scripts\Test-PortablePublishLayout.ps1&quot; -LayoutDirectory &quot;$(_AipmPublishDirWithoutTrailingSlash)&quot; -MetadataPath &quot;$(AipmPortableMetadataPath)&quot;" />
+    <Message
+      Importance="high"
+      Text="Portable output: $([MSBuild]::NormalizeDirectory('$(PublishDir)'))" />
+  </Target>
+</Project>

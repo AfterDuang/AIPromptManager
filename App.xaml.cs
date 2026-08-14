@@ -15,6 +15,7 @@ public partial class App : Application
     private ProviderSettingsService? _providerSettingsService;
     private OpenAiCompatibleProjectAgent? _projectAgent;
     private InMemoryProjectWorkspaceService? _workspaceService;
+    private ReferenceImageDragExportService? _referenceImageDragExportService;
     private Window? _window;
 
     public App()
@@ -49,6 +50,8 @@ public partial class App : Application
         _workspaceService = new InMemoryProjectWorkspaceService(
             _projectAgent,
             _projectService);
+        _referenceImageDragExportService =
+            new ReferenceImageDragExportService(_projectService);
 
         ApplicationStorageSnapshot storageSnapshot =
             await _applicationStorageService.GetSnapshotAsync();
@@ -58,6 +61,7 @@ public partial class App : Application
             _providerSettingsService,
             _workspaceService,
             _workspaceService,
+            _referenceImageDragExportService,
             _projectAgent,
             _applicationStorageService,
             storageSnapshot);
@@ -94,6 +98,7 @@ public partial class App : Application
         // services underneath late continuations that are draining from the
         // WinUI dispatcher; OS process teardown releases their native handles.
         _projectAgent = null;
+        _referenceImageDragExportService = null;
         _workspaceService = null;
         _providerSettingsService = null;
         _projectService = null;
