@@ -18,7 +18,7 @@
 
 - 解决方案：`AIPromptManager.slnx`
 - 项目：`AIPromptManager.csproj`
-- 应用类型：WinUI 3 桌面应用；解决方案由托管主项目和 portable-only x64 原生薄启动器项目组成
+- 应用类型：WinUI 3 桌面应用；解决方案只包含托管主项目
 - 语言与运行时：C# / `.NET 8`
 - 目标框架：`net8.0-windows10.0.19041.0`
 - 最低 Windows 版本：`10.0.17763.0`
@@ -27,8 +27,8 @@
   - `Microsoft.WindowsAppSDK` 2.3.1
   - `Microsoft.Windows.SDK.BuildTools` 10.0.28000.2270
 - 启动配置：同一套 `Debug + x86/x64/ARM64` 同时支持 `AIPromptManager (Package)` 与 `AIPromptManager (Unpackaged)`，普通 Build/F5 不设置全局 `PublishProfile`。项目在 `.csproj.user` 已加载后按当前 `ActiveDebugProfile` 解析启动模式：Package 求值为 `WindowsPackageType=MSIX` 并生成/部署包清单，Unpackaged 求值为 `WindowsPackageType=None` 并由 Windows App SDK bootstrapper 启动；命令行/CI 的普通 Debug 默认为 Unpackaged，需要构建 Package Debug 时显式传入 `-p:AIPromptManagerDebugLaunchMode=Package`。Release 文件系统发布仍由对应 `pubxml` 独立控制
-- 发布配置：x86、x64、ARM64 文件系统发布配置仅在 Visual Studio 或命令行显式选择时加载；`win-x64.pubxml` 为免安装分发生成微软 SDK 标准的 unpackaged、self-contained x64 应用，再由根目录薄启动器与原样 `runtime/` 载荷组装 layout v3；trimming、single-file 与 ReadyToRun 均关闭
-- portable AppHost 只改变 x64 免安装分发结构；未新增 NuGet、数据库、服务器、持久化 schema 或 MSIX 清单能力。
+- 发布配置：x86、x64、ARM64 文件系统发布配置仅在 Visual Studio 或命令行显式选择时加载；`win-x64.pubxml` 直接生成微软 SDK 标准的 unpackaged、self-contained x64 文件夹发布，`AIPromptManager.exe` 与 DLL、WinMD、PRI、Assets 和语言资源保持 SDK 原生相对布局；trimming、single-file 与 ReadyToRun 均关闭
+- 项目不包含自制 AppHost、第二个启动器或 `runtime/` 文件图重写；portable ZIP 只是对标准 SDK 发布目录做外层封装，不改变应用启动链、业务代码、持久化 schema 或 MSIX 能力。
 
 ## 3. 已批准的产品与数据契约
 
@@ -114,7 +114,7 @@ ReferenceAssetsDraft
 ### 3.5 项目持久化与兼容性
 
 - 当前项目格式为 schema v6。每个项目独占 `<ProjectRoot>\<ProjectId:N>\project.json`，上一份有效主文件通过正常原子替换保存在 `project.json.bak`。
-- Packaged 使用 `ApplicationData.Current.LocalFolder\Project`。Unpackaged 优先使用由当前进程路径解析出的分发根 `Project`；layout v3 默认位置为 `<portable-root>\Project`，而不是 `runtime\Project`。该目录不可写且没有需要保护的既有数据时，回退到 `%LOCALAPPDATA%\AIPromptManager\Project`。
+- Packaged 使用 `ApplicationData.Current.LocalFolder\Project`。Unpackaged 优先使用 `AppContext.BaseDirectory\Project`；该目录不可写且没有需要保护的既有数据时，回退到 `%LOCALAPPDATA%\AIPromptManager\Project`。
 - 临时文件与目标同目录；完整写入、`Flush(true)` 后使用 `File.Replace` 或 `File.Move` 原子提交。
 - schema v1–v5 使用各自只读兼容类型完成结构校验，再映射为当前内存状态；v4、v5 数字阶段均由独立旧枚举显式解码，不能直接按 v6 枚举反序列化。仅打开旧项目不会改写文件，第一次后续成功保存才写入 v6，并由正常替换流程把旧主文件保留为 `.bak`。
 - v5→v6 保持原 0–3 阶段，项目视频上限默认为空、段落为空且分镜未冻结；v1–v4 沿用原迁移语义后补齐相同默认值。v1/v2 的旧逐镜头图片提示词只参与旧格式完整性校验，不进入当前 v6 DTO、工作台 UI、Agent 输入或后续 v6 写回。
@@ -351,11 +351,11 @@ ReferenceAssetsDraft
 
 ### 2026-08-13 Phase 2 工程分层与发布收口
 
-- 托管应用继续保持一个 WinUI 3 `csproj`，源码已移动到真实物理分层：`Application/**` 承载用例、契约和业务校验，`Infrastructure/**` 承载项目 JSON、应用数据位置、供应商安全存储和运行时集成，`Presentation/**` 承载 Shell、Settings、Workbench 与共享表现基础设施。解决方案另含 portable-only 的 x64 薄启动器项目 `AppHost/AppHost.vcxproj`；它不承载业务逻辑。namespace、公开类型名、XAML `x:Class` 和持久化 schema 均保持不变。
+- 托管应用继续保持一个 WinUI 3 `csproj`，源码已移动到真实物理分层：`Application/**` 承载用例、契约和业务校验，`Infrastructure/**` 承载项目 JSON、应用数据位置、供应商安全存储和运行时集成，`Presentation/**` 承载 Shell、Settings、Workbench 与共享表现基础设施。解决方案不再包含 portable-only C++ 启动器项目；namespace、公开类型名、XAML `x:Class` 和持久化 schema 均保持不变。
 - 设置页把供应商编辑选项、模型草稿、供应商列表项和连接验证呈现拆到独立职责文件；工作台把执行状态、模型选择、Agent 提案展示类型以及 10 个镜头/参考设定/段落 item 与 occurrence 表现类型拆到 `Presentation/Workbench/Items/**`。主工作台 ViewModel 已由约 6400 行降至约 4800 行；该批只做机械移动，不改变绑定和业务语义。
 - `ProjectStorageModels.cs` 已按 current schema、Legacy V5/V4/V3/V2/V1 和 `ProjectJsonSerializerContext` 拆为七个职责文件；39 个持久化类型、成员顺序、JSON 标注与六组 source-generator 入口保持原样。该拆分不改变 schema v1-v6、迁移规则或写盘格式。
 - `ProjectJsonStore` 的进一步 partial 拆分曾在机械迁移时暴露 Unicode 转码风险，已完整恢复到 schema v6 的单文件权威实现；没有为追求文件数量而保留损坏或假兼容代码。后续只有在能保持原始字节并独立构建时再继续拆分。
-- Visual Studio 的 `win-x64` Folder Publish profile 让 `PublishDir` 与 `PublishUrl` 统一指向 `bin/AIPromptManager-win-x64/publish`，并通过 .NET SDK 的 `ResolvedFileToPublish` 文件图直接生成 layout v3：SDK 发布项在复制前映射到 `runtime/`，根目录加入薄启动器、文档和 SHA，不再经过 `obj/portable/win-x64/raw` 或第二套目录发布器。`DeleteExistingFiles=false` 用于保护运行后可能出现的安装旁 `Project/`；该目录不属于发布资产，也不会进入正式 ZIP。x86/ARM64 暂未声明支持 layout v3。
+- Visual Studio 的 `win-x64` Folder Publish profile 让 `PublishDir` 与 `PublishUrl` 统一指向 `bin/AIPromptManager-win-x64/publish`，直接使用 .NET SDK 的标准 unpackaged、self-contained 文件图；不再把发布项映射到 `runtime/`，也不再构建或复制第二个启动器。`DeleteExistingFiles=false` 用于保护运行后可能出现的安装旁 `Project/`；该目录不属于发布资产，也不会进入正式 ZIP。x86/ARM64 profile 继续保留。
 - 已批准的 1.2.0 分发顺序为“正式签名 MSIX 主发布、portable ZIP 备用”。签名渠道、生产 Publisher 与可信证书尚未冻结前，不得把 unsigned/test-signed MSIX 当作正式资产；当前 GitHub workflow 仍只实现 portable，MSIX 主发布链必须在签名渠道确认后补齐并独立验收。
 - 段落卡选择已改为由 `ItemsRepeater.ElementPrepared`、`ElementIndexChanged` 和 `ElementClearing` 维护当前 realized 元素与稳定 `SegmentId` 的双向映射，不再把回收元素的 `Loaded`、`Tag` 或旧索引作为身份权威。独立 QA 在同一 Debug x64 运行实例中验证段落 01/02 依次选择和画布垂直滚动 `0 → 100 → 0` 后再次选择均正确互斥，不再出现点击 01 高亮 02 的反转。
 - `Segment` / `SegmentStage` 提案应用使用专用原位投影：先验证目标、非段落内容深等值、全部段落结构及单卡非目标内容，再仅更新 `GenerationDescription` 与 `CameraStylePrompt`。该路径不清空或重建 `Segments`、参考设定、图片附件或 `BitmapImage`，因此保持 accordion 展开项、当前图片和已解码缩略图，消除提案应用造成的空图重载闪烁；真实上游结构变化仍走完整工作区重建。最终显式 `Debug x64` 构建为 0 错误、0 警告，QA 复审未发现新的 P0–P2。受“不得发送模型请求或改写真实项目”约束，真实提案应用瞬间的逐帧闪烁仍由人工回归补充验证。
@@ -370,11 +370,12 @@ ReferenceAssetsDraft
 
 - 应用语义版本统一为 `1.2.0`，程序集、文件、Package identity 与应用 manifest 使用四段式 `1.2.0.0`；正式 tag 必须为 `v1.2.0`，GitHub Actions 会在发布前严格核对 tag 与项目版本。
 - 版本 1.2.0 的第一批整理只删除全仓确认零引用且不承担迁移兼容的代码，并把参考图片文件存储从 `ProjectJsonStore.cs` 机械拆到同一命名空间下的独立文件；随后 Phase 2 已按上节完成物理分层和首批表现类型拆分。schema v1-v6、错误枚举与数据兼容入口保持不变。
-- `Properties/PublishProfiles/win-x86.pubxml`、`win-x64.pubxml` 和 `win-arm64.pubxml` 进入版本控制并保留多架构发布能力；第一轮结构化分发只验收 Release x64。`win-x64` 显式使用 `WindowsPackageType=None`、`SelfContained=true`、`UseAppHost=true`、`WindowsAppSDKSelfContained=true`，并关闭 trimming、single-file 与 ReadyToRun。
-- `Properties/AIPromptManager.PortablePublish.targets` 扩展标准 .NET SDK Publish 文件图并直接生成 layout v3；`scripts/Write-PortableChecksums.ps1` 只负责发布项 SHA，`scripts/Test-PortablePublishLayout.ps1` 只负责最终目录校验和外部 metadata。`scripts/Publish-Portable.ps1` 是本地与 CI 共用的外层入口，每次使用独立干净 staging 调用同一个 `win-x64` profile，再生成 `AIPromptManager-1.2.0-win-x64-portable.zip`、外部 `.zip.sha256` 和 `package-metadata.json`。
-- portable ZIP 根只允许 `AIPromptManager.exe`、`README.md`、`LICENSE.txt`、`SHA256SUMS.txt` 与 `runtime/`。根 EXE 通过 `CreateProcessW` 启动 `runtime/AIPromptManager.exe`，成功后立即退出；内层是 SDK 生成的标准 unpackaged、self-contained WinUI 3 应用，全部 DLL、WinMD、PRI、Assets 与语言资源保持发布时的相对布局。默认 Unpackaged 项目数据根为外层发布目录下的 `Project/`，而不是 `runtime/Project/`；它不进入发行包。
-- 先前尝试的同进程自制 `hostfxr` 宿主与官方 WinUI single-file 探针均在创建可见窗口前失败，已从正式链路移除；layout v3 不再重排 WinUI/.NET 载荷，也不让根进程加载 CoreCLR 或 WinUI。
-- layout v3 已通过 Visual Studio 发布页的真实 `Release x64 / win-x64` Publish：页面显示最终目标 `bin/AIPromptManager-win-x64/publish`，发布 1 成功/0 失败，Error List 为 0 错误/0 警告；最终目录含 508 个 `runtime/` 文件、根目录无 DLL/PDB，511 条内部 SHA 全部通过。外层打包入口生成 87,469,213 字节的 `AIPromptManager-1.2.0-win-x64-portable.zip`，SHA-256 为 `e3ccd1a611a4983408e82b49fcd1dd84594f719842a1a5b137c9c8afe2cfe024`，schema/layout metadata 均为 v3。独立 QA 在有效 WinSta0 桌面从根启动器启动：根进程约 13 ms 退出 0，唯一 `runtime/AIPromptManager.exe` 子进程持续存活且可响应，真实 WinUI HWND、项目中心 UIA 与 1770×1140 PrintWindow 通过，测试时间窗无 Application Error/.NET Runtime/WER，用户数据前后哈希不变；单独直启内层 EXE 与设置页运行态版本文本未在本轮继续扩展验证，两个 EXE 的静态 FileVersion 均为 1.2.0.0。
+- `Properties/PublishProfiles/win-x86.pubxml`、`win-x64.pubxml` 和 `win-arm64.pubxml` 进入版本控制并保留多架构发布能力；当前 portable 自动化只验收 Release x64。`win-x64` 显式使用 `WindowsPackageType=None`、`SelfContained=true`、`UseAppHost=true`、`WindowsAppSDKSelfContained=true`，并关闭 trimming、single-file 与 ReadyToRun；这里的 `UseAppHost` 是 .NET SDK 生成标准应用 EXE 的官方属性，不代表仓库中存在自制 `AppHost` 项目。
+- 自制 C++ `AppHost`、`Properties/AIPromptManager.PortablePublish.targets`、内部 SHA 映射脚本和 layout v3 校验器已从正式链路删除。`scripts/Publish-Portable.ps1` 是本地与 CI 共用的外层入口：它在独立干净 staging 中调用同一个 `win-x64` profile，验证标准平铺 self-contained 结果后生成 `AIPromptManager-1.2.0-win-x64-portable.zip`、外部 `.zip.sha256` 和 schema/layout v4 `package-metadata.json`。
+- portable ZIP 根直接包含 SDK 生成的 `AIPromptManager.exe`、托管程序集、WinUI/Windows App SDK/.NET 运行时 DLL、WinMD、PRI、Assets 和语言目录；没有外层 launcher、`runtime/AIPromptManager.exe` 或第二个应用进程。默认 Unpackaged 项目数据根仍为应用目录下的 `Project/`，它不进入发行包。
+- 先前的同进程 `hostfxr` 宿主、C++ 薄启动器/layout v3 和官方 WinUI single-file 探针均已退出正式链路。当前选择微软支持面最稳定的标准 self-contained 文件夹发布；如果未来要隐藏依赖，应使用签名 MSIX 或独立安装器提供开始菜单入口，而不是再次重排 WinUI 运行时文件。
+- 标准平铺发布已通过 Visual Studio amd64 MSBuild 对 `win-x64` profile 的真实 `Release x64` Publish：0 警告、0 错误。外层包装器生成的 `AIPromptManager-1.2.0-win-x64-portable.zip` 含 510 个文件，根目录存在 SDK 生成的 EXE/DLL/PRI，`runtime/`、PDB 与 `Project/Providers` 用户数据均为 0；ZIP SHA-256 为 `0b8204d6fae307322ef3884376e92bbf5aa3d3b4f5b1145122fde7c698f6c455`，与外部 SHA 和 metadata 一致。MSBuild 只读求值确认 VS 页面目标 `PublishDir/PublishUrl` 均为 `bin/AIPromptManager-win-x64/publish/`。独立 QA 从 ZIP 解压根直接启动唯一 `AIPromptManager.exe`，进程在 5.5 秒后仍存活且可响应，13 个项目中心稳定 AutomationId、1770×1140 `PrintWindow` 深色界面、正常关闭退出码 0、用户数据前后哈希不变及测试时窗零 Application Error/.NET Runtime/WER 事件均通过；VS 重载后解决方案项目列表也只剩主项目。当前仅尚未远程重跑 GitHub Actions。旧 layout v3 的文件数量、哈希与双进程 QA 证据不再代表当前发布架构。
+- 旧 GitHub Actions 失败发生在 custom MSBuild target 调用 Windows PowerShell `Get-FileHash` 的内部 checksum 阶段。该 target 和两个内部 checksum/layout 脚本已删除；当前包装器及 workflow 使用纯 .NET `SHA256` 在完整 Publish 与 ZIP 创建后计算和复核最终资产，不再依赖 PowerShell 模块解析。
 - GitHub Actions 手动运行只上传最终 ZIP；tag 运行上传同一个 ZIP 与外部 SHA-256 到 GitHub Release。workflow artifact 使用单文件直传，下载后不再额外套一层 ZIP。
 - 先前 VS Release 发布中的多组 CS1061 均确认来自设计时 XAML 编译与真实 Build/Publish 共享 `XamlSaveStateFile.xml`，使旧 `*.g.cs` 被错误判定为最新；当前 XAML 与 ViewModel 不含这些失配绑定。项目在 `DesignTimeMarkupCompilationCT` 与 `MarkupCompilePass1/2` 的 target 边界分别选择独立的设计时/正式构建 saved-state 文件，保留增量编译且不再依赖人工删除 `obj`，也不添加只为兼容旧生成代码的假属性。
 

@@ -37,7 +37,7 @@ internal static class ProjectStorageRootResolver
         }
 
         string installAdjacentRoot = Path.Combine(
-            DistributionRootResolver.ResolveUnpackagedRoot(),
+            AppContext.BaseDirectory,
             ProjectDirectoryName);
 
         if (TryProbe(installAdjacentRoot))

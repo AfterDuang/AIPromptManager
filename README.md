@@ -12,34 +12,38 @@ AIPromptManager 是面向 AI 短视频制作人员的 Windows 桌面提示词与
 
 1. 完整解压发布 ZIP，不要只复制其中的 `AIPromptManager.exe`。
 2. 双击发布目录中的 `AIPromptManager.exe` 启动应用。
-3. 保留同目录下完整的 `runtime/`；根目录 EXE 是轻量 x64 启动器，实际 WinUI 3 应用及其自包含运行时都在该目录中，不要移动、重命名或只复制其中一部分。
+3. 保留 EXE 同目录下的 DLL、WinMD、PRI、Assets 和语言资源；这些文件是微软 .NET / Windows App SDK 标准 self-contained 发布的一部分，不要移动、重命名或只复制其中一部分。
 
-portable ZIP 的发行内容根固定为以下 5 项；首次运行后按需创建的 `Project/` 属于用户数据，不属于发行包：
+portable ZIP 解压后就是标准 SDK 发布目录，启动入口位于根目录。目录中会包含较多运行时依赖，这是 WinUI 3 self-contained 文件夹发布的正常结构，而不是额外的启动器或第二套应用：
 
 ```text
 AIPromptManager.exe
-README.md
-LICENSE.txt
-SHA256SUMS.txt
-runtime/
+AIPromptManager.dll
+AIPromptManager.deps.json
+AIPromptManager.runtimeconfig.json
+AIPromptManager.pri
+Microsoft.*.dll / System.*.dll / *.winmd / *.pri
+Assets/
 ```
+
+首次运行后按需创建的 `Project/` 属于用户数据，不属于发行包。
 
 ## 本地构建与打包
 
-需要 Visual Studio 2022/2026、.NET 8 SDK、Windows App SDK 工作负载，以及可构建 x64 薄启动器的“使用 C++ 的桌面开发”工作负载（v143 工具集）。
+需要 Visual Studio、.NET 8 SDK 和 Windows App SDK 工作负载；不需要额外的 C++ 启动器项目。
 
-Visual Studio 的 `win-x64` 文件夹发布 profile 会先生成微软 SDK 标准的 unpackaged、self-contained 应用，再构建根目录薄启动器，并把最终干净目录写入 `bin\AIPromptManager-win-x64\publish\`。`win-x86` 和 `win-arm64` profile 继续保留原有发布能力，但尚未接入该结构化启动器布局。正式 x64 portable ZIP 通过同一 profile 的封装脚本生成：
+Visual Studio 的 `win-x64` 文件夹发布 profile 直接把微软 SDK 标准的 unpackaged、self-contained 应用写入 `bin\AIPromptManager-win-x64\publish\`。`win-x86` 和 `win-arm64` profile 继续保留原有发布能力。正式 x64 portable ZIP 通过同一 profile 的封装脚本生成：
 
 ```powershell
 dotnet restore .\AIPromptManager.csproj -r win-x64
 .\scripts\Publish-Portable.ps1 -NoRestore
 ```
 
-脚本会通过 Visual Studio MSBuild 调用同一个 `win-x64` profile，并在 `artifacts` 下生成版本化 ZIP、外部 SHA-256 文件和 layout v3 包元数据。`runtime/` 原样保留 SDK 发布出的 EXE、WinUI 资源、Windows App SDK 与 .NET 8 x64 自包含依赖；根启动器只负责创建该标准应用进程并立即退出。默认未打包项目数据位于发布根的 `Project/`，不进入 ZIP，更新时应保留。
+脚本会通过 Visual Studio x64 MSBuild 调用同一个 `win-x64` profile，在独立的干净 staging 中验证标准发布结果，并在 `artifacts` 下生成版本化 ZIP、外部 SHA-256 文件和 layout v4 包元数据。默认未打包项目数据位于发布根的 `Project/`，不进入 ZIP，更新时应保留。
 
 ## 源码结构
 
-解决方案包含一个 WinUI 3 托管主项目和一个 portable-only x64 原生薄启动器项目；业务源码按职责使用真实物理目录组织：
+解决方案只包含一个 WinUI 3 托管主项目；业务源码按职责使用真实物理目录组织：
 
 ```text
 Application/
@@ -56,8 +60,6 @@ Presentation/
   Settings/               设置页、编辑器与验证呈现
   Workbench/              工作台 XAML、交互与 ViewModel
   Shared/                 跨页面表现层基础设施
-AppHost/
-  AppHost.vcxproj         根目录薄启动器（CreateProcessW 启动 runtime 应用）
 ```
 
 业务 namespace 和持久化格式没有因为目录整理而改变；目录调整只用于明确职责边界并改善 Solution Explorer 可读性。

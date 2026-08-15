@@ -81,14 +81,14 @@ jobs:
             throw "Unexpected packaged runtime '$($metadata.runtimeIdentifier)'."
           }
 
-          if ($metadata.schemaVersion -ne 3 -or $metadata.layoutVersion -ne 3) {
-            throw "Unexpected portable metadata schema/layout '$($metadata.schemaVersion)/$($metadata.layoutVersion)'; expected '3/3'."
+          if ($metadata.schemaVersion -ne 4 -or $metadata.layoutVersion -ne 4) {
+            throw "Unexpected portable metadata schema/layout '$($metadata.schemaVersion)/$($metadata.layoutVersion)'; expected '4/4'."
           }
 
-          if ($metadata.deploymentModel -cne 'launcher-runtime-folder' -or
+          if ($metadata.deploymentModel -cne 'sdk-self-contained-folder' -or
               $metadata.rootEntry -cne 'AIPromptManager.exe' -or
-              $metadata.innerExecutable -cne 'runtime/AIPromptManager.exe') {
-            throw 'Portable package metadata does not match the approved launcher/runtime layout.'
+              $null -ne $metadata.innerExecutable) {
+            throw 'Portable package metadata does not match the standard SDK self-contained folder layout.'
           }
 
           $zipPath = Join-Path $env:GITHUB_WORKSPACE $metadata.zipPath
@@ -99,7 +99,17 @@ jobs:
             throw 'The portable ZIP or its SHA-256 file is missing.'
           }
 
-          $actualHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $stream = [System.IO.File]::OpenRead($zipPath)
+          $algorithm = [System.Security.Cryptography.SHA256]::Create()
+          try {
+            $actualHash = ([System.BitConverter]::ToString(
+              $algorithm.ComputeHash($stream))).Replace('-', '').ToLowerInvariant()
+          }
+          finally {
+            $algorithm.Dispose()
+            $stream.Dispose()
+          }
+
           if ($actualHash -cne $metadata.sha256) {
             throw 'The final portable ZIP hash does not match package-metadata.json.'
           }
@@ -110,6 +120,7 @@ jobs:
       - name: Upload portable ZIP
         uses: actions/upload-artifact@v7
         with:
+          name: AIPromptManager-win-x64-portable
           path: ${{ steps.package.outputs.zipPath }}
           archive: false
           if-no-files-found: error

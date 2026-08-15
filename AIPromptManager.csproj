@@ -108,7 +108,4 @@
     </PropertyGroup>
   </Target>
 
-  <Import
-    Project="$(MSBuildProjectDirectory)\Properties\AIPromptManager.PortablePublish.targets"
-    Condition="Exists('$(MSBuildProjectDirectory)\Properties\AIPromptManager.PortablePublish.targets')" />
 </Project>

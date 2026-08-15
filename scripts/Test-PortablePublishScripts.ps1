@@ -3,227 +3,209 @@ param()
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-
 $script:Utf8NoBom = [System.Text.UTF8Encoding]::new($false)
-$script:TestPrefix = 'AIPromptManager-portable-scripts-'
-$script:UnicodeWord = -join @([char] 0x4E2D, [char] 0x6587)
+$script:Prefix = 'AIPromptManager-portable-test-'
 $script:TestRoot = Join-Path ([System.IO.Path]::GetTempPath()) (
-    $script:TestPrefix + [Guid]::NewGuid().ToString('N') + " $($script:UnicodeWord) [#]")
-$script:ChecksumWriter = Join-Path $PSScriptRoot 'Write-PortableChecksums.ps1'
-$script:LayoutValidator = Join-Path $PSScriptRoot 'Test-PortablePublishLayout.ps1'
+    $script:Prefix + [Guid]::NewGuid().ToString('N') + ' unicode [#]')
+$script:Publisher = Join-Path $PSScriptRoot 'Publish-Portable.ps1'
+$script:Mode = 'Valid'
+$script:Arguments = @()
 
-function Write-TestText {
-    param([string] $Path, [string] $Text)
+function Write-Text([string] $Path, [string] $Text) {
     $parent = Split-Path -Parent $Path
-    if (-not (Test-Path -LiteralPath $parent -PathType Container)) {
-        New-Item -ItemType Directory -Path $parent -Force | Out-Null
-    }
+    if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
     [System.IO.File]::WriteAllText($Path, $Text, $script:Utf8NoBom)
 }
 
-function New-FakeX64Pe {
-    param([string] $Path)
-    $parent = Split-Path -Parent $Path
-    if (-not (Test-Path -LiteralPath $parent -PathType Container)) {
-        New-Item -ItemType Directory -Path $parent -Force | Out-Null
-    }
+function Write-X64Pe([string] $Path) {
     $bytes = New-Object byte[] 768
-    $bytes[0] = 0x4D
-    $bytes[1] = 0x5A
+    $bytes[0] = 0x4D; $bytes[1] = 0x5A
     [System.BitConverter]::GetBytes([int] 0x80).CopyTo($bytes, 0x3C)
-    $bytes[0x80] = 0x50
-    $bytes[0x81] = 0x45
+    $bytes[0x80] = 0x50; $bytes[0x81] = 0x45
     [System.BitConverter]::GetBytes([uint16] 0x8664).CopyTo($bytes, 0x84)
     [System.IO.File]::WriteAllBytes($Path, $bytes)
 }
 
-function Assert-Test {
-    param([bool] $Condition, [string] $Message)
+function Assert-True([bool] $Condition, [string] $Message) {
     if (-not $Condition) { throw "TEST ASSERTION FAILED: $Message" }
 }
 
-function Assert-Rejected {
-    param([scriptblock] $Action, [string] $Pattern, [string] $Message)
+function Assert-Rejected([scriptblock] $Action, [string] $Pattern, [string] $Message) {
     $rejected = $false
     try { & $Action | Out-Null }
     catch { $rejected = $_.Exception.Message -like $Pattern }
-    Assert-Test -Condition $rejected -Message $Message
+    Assert-True $rejected $Message
 }
 
-function Assert-ParserClean {
-    param([string] $Path)
-    $tokens = $null
-    $errors = $null
-    [void] [System.Management.Automation.Language.Parser]::ParseFile(
-        (Resolve-Path -LiteralPath $Path).Path,
-        [ref] $tokens,
-        [ref] $errors)
-    if ($errors.Count -gt 0) { throw "Parser error in '$Path': $($errors[0].Message)" }
+function Assert-Parser([string] $Path) {
+    $tokens = $null; $errors = $null
+    [void][System.Management.Automation.Language.Parser]::ParseFile(
+        (Resolve-Path -LiteralPath $Path).Path, [ref] $tokens, [ref] $errors)
+    if ($errors.Count -gt 0) { throw "Parser error in $Path`: $($errors[0].Message)" }
 }
 
-function Write-Manifest {
-    param([string] $Path, [string[]] $Lines)
-    [System.IO.File]::WriteAllLines($Path, $Lines, $script:Utf8NoBom)
+function Write-FakePublish([string] $Root, [string] $Mode) {
+    New-Item -ItemType Directory -Path $Root -Force | Out-Null
+    Write-X64Pe (Join-Path $Root 'AIPromptManager.exe')
+    foreach ($name in @(
+            'AIPromptManager.dll', 'AIPromptManager.pri', 'AIPromptManager.deps.json',
+            'AIPromptManager.runtimeconfig.json', 'Microsoft.UI.Xaml.dll',
+            'Microsoft.WindowsAppRuntime.dll', 'coreclr.dll', 'hostfxr.dll',
+            'hostpolicy.dll', 'System.Private.CoreLib.dll')) {
+        Write-Text (Join-Path $Root $name) "fake:$name"
+    }
+    Write-Text (Join-Path $Root 'Assets\icon test.png') 'image'
+    Write-Text (Join-Path $Root 'runtimes\win-x64\native\optional.dll') 'native'
+    switch ($Mode) {
+        'Pdb' { Write-Text (Join-Path $Root 'leaked.pdb') 'symbols' }
+        'UserData' { Write-Text (Join-Path $Root 'Project\project.json') '{}' }
+        'Obsolete' { Write-Text (Join-Path $Root 'runtime\payload.dll') 'old' }
+        'Source' { Write-Text (Join-Path $Root 'source\renamed.dll') 'source' }
+        'Providers' { Write-Text (Join-Path $Root 'Providers\provider.json') '{}' }
+        'Bin' { Write-Text (Join-Path $Root 'bin\payload.dll') 'build' }
+        'Obj' { Write-Text (Join-Path $Root 'obj\payload.dll') 'build' }
+    }
 }
 
-function Get-ProjectFingerprint {
-    param([string] $ProjectRoot)
-    return @(
-        Get-ChildItem -LiteralPath $ProjectRoot -File -Recurse -Force |
-            ForEach-Object {
-                $relative = $_.FullName.Substring($ProjectRoot.Length).TrimStart('\', '/')
-                "$relative=$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash)"
-            } |
-            Sort-Object)
+function Get-ZipNames([string] $Path) {
+    $stream = [System.IO.File]::OpenRead($Path)
+    $archive = [System.IO.Compression.ZipArchive]::new(
+        $stream, [System.IO.Compression.ZipArchiveMode]::Read, $false)
+    try { return @($archive.Entries | ForEach-Object FullName) }
+    finally { $archive.Dispose(); $stream.Dispose() }
 }
 
 try {
     New-Item -ItemType Directory -Path $script:TestRoot | Out-Null
-    $sourceRoot = Join-Path $script:TestRoot "MSBuild input $($script:UnicodeWord) [#]"
-    $stagingRoot = Join-Path $script:TestRoot 'checksum staging'
-    $layoutRoot = Join-Path $script:TestRoot "publish $($script:UnicodeWord)"
-    $metadataPath = Join-Path $script:TestRoot "external $($script:UnicodeWord) metadata.json"
-    $manifestPath = Join-Path $script:TestRoot "mapping $($script:UnicodeWord) manifest.txt"
-    New-Item -ItemType Directory -Path $sourceRoot | Out-Null
-    New-Item -ItemType Directory -Path $stagingRoot | Out-Null
-    New-Item -ItemType Directory -Path $layoutRoot | Out-Null
+    Assert-Parser $script:Publisher
+    Assert-Parser $PSCommandPath
+    . $script:Publisher
 
-    foreach ($scriptPath in @($script:ChecksumWriter, $script:LayoutValidator, $PSCommandPath)) {
-        Assert-ParserClean -Path $scriptPath
-    }
+    $workspace = Join-Path $script:TestRoot 'workspace unicode [#]'
+    $scripts = Join-Path $workspace 'scripts'
+    $profiles = Join-Path $workspace 'Properties\PublishProfiles'
+    New-Item -ItemType Directory -Path $scripts -Force | Out-Null
+    New-Item -ItemType Directory -Path $profiles -Force | Out-Null
+    Write-Text (Join-Path $workspace 'AIPromptManager.csproj') `
+        '<Project><PropertyGroup><Version>1.2.0</Version></PropertyGroup></Project>'
+    Write-Text (Join-Path $profiles 'win-x64.pubxml') '<Project />'
+    Write-Text (Join-Path $workspace 'README.md') '# readme'
+    Write-Text (Join-Path $workspace 'LICENSE.txt') 'license'
+    $fakeMsBuild = Join-Path $script:TestRoot 'fake amd64 MSBuild.exe'
+    Write-Text $fakeMsBuild 'not executed'
 
-    $launcherSource = Join-Path $sourceRoot "launcher $($script:UnicodeWord) [x64].exe"
-    $innerSource = Join-Path $sourceRoot "runtime sources\inner $($script:UnicodeWord) app.exe"
-    New-FakeX64Pe -Path $launcherSource
-    New-FakeX64Pe -Path $innerSource
-    $mapping = [System.Collections.Generic.List[object]]::new()
-    $mapping.Add([pscustomobject]@{ Source = $launcherSource; Relative = 'AIPromptManager.exe' })
-
-    $textMappings = [ordered]@{
-        "README $($script:UnicodeWord) #1.md" = 'README.md'
-        "LICENSE $($script:UnicodeWord) (test).txt" = 'LICENSE.txt'
-        'runtime sources\app.dll' = 'runtime/AIPromptManager.dll'
-        'runtime sources\app.pri' = 'runtime/AIPromptManager.pri'
-        'runtime sources\app.deps.json' = 'runtime/AIPromptManager.deps.json'
-        'runtime sources\app.runtimeconfig.json' = 'runtime/AIPromptManager.runtimeconfig.json'
-        'runtime sources\Microsoft.UI.Xaml.dll' = 'runtime/Microsoft.UI.Xaml.dll'
-        'runtime sources\Microsoft.WindowsAppRuntime.dll' = 'runtime/Microsoft.WindowsAppRuntime.dll'
-        'runtime sources\coreclr.dll' = 'runtime/coreclr.dll'
-        'runtime sources\hostfxr.dll' = 'runtime/hostfxr.dll'
-        'runtime sources\hostpolicy.dll' = 'runtime/hostpolicy.dll'
-        'runtime sources\System.Private.CoreLib.dll' = 'runtime/System.Private.CoreLib.dll'
-        "runtime sources\Assets\icon $($script:UnicodeWord) #1.png" = "runtime/Assets/icon $($script:UnicodeWord) #1.png"
-    }
-    foreach ($entry in $textMappings.GetEnumerator()) {
-        $source = Join-Path $sourceRoot $entry.Key
-        Write-TestText -Path $source -Text "fake:$($entry.Value)`n"
-        $mapping.Add([pscustomobject]@{ Source = $source; Relative = [string] $entry.Value })
-    }
-    $mapping.Add([pscustomobject]@{ Source = $innerSource; Relative = 'runtime/AIPromptManager.exe' })
-
-    $manifestLines = @(
-        $mapping | ForEach-Object {
-            $manifestRelative = $_.Relative.Replace('/', '\')
-            "$($_.Source)|$manifestRelative"
-        })
-    Write-Manifest -Path $manifestPath -Lines $manifestLines
-    $stagedChecksumPath = Join-Path $stagingRoot 'SHA256SUMS.txt'
-    & $script:ChecksumWriter -InputManifestPath $manifestPath -OutputPath $stagedChecksumPath | Out-Host
-
-    foreach ($record in $mapping) {
-        $destination = Join-Path $layoutRoot $record.Relative.Replace('/', '\')
-        $parent = Split-Path -Parent $destination
-        if (-not (Test-Path -LiteralPath $parent -PathType Container)) {
-            New-Item -ItemType Directory -Path $parent -Force | Out-Null
+    function Get-VsAmd64MsBuildPath { return $fakeMsBuild }
+    function Invoke-CheckedProcess([string] $FilePath, [string[]] $Arguments, [string] $Description) {
+        if ($Description -ne 'Visual Studio amd64 MSBuild Publish') {
+            throw "Unexpected process: $Description"
         }
-        Copy-Item -LiteralPath $record.Source -Destination $destination
-    }
-    Copy-Item -LiteralPath $stagedChecksumPath -Destination (Join-Path $layoutRoot 'SHA256SUMS.txt')
-
-    $projectRoot = Join-Path $layoutRoot 'Project'
-    Write-TestText -Path (Join-Path $projectRoot 'project.json') -Text '{"user":"data"}'
-    Write-TestText -Path (Join-Path $projectRoot 'notes.cs') -Text 'user-authored content'
-    Write-TestText -Path (Join-Path $projectRoot 'debug.pdb') -Text 'user data allowed only under Project'
-    $projectFingerprint = @(Get-ProjectFingerprint -ProjectRoot $projectRoot)
-
-    & $script:LayoutValidator -LayoutDirectory $layoutRoot -MetadataPath $metadataPath | Out-Host
-    $metadata = [System.IO.File]::ReadAllText($metadataPath, [System.Text.Encoding]::UTF8) |
-        ConvertFrom-Json
-    $assetFiles = @(
-        Get-ChildItem -LiteralPath $layoutRoot -File -Recurse -Force |
-            Where-Object { -not $_.FullName.StartsWith(
-                    $projectRoot + '\',
-                    [System.StringComparison]::OrdinalIgnoreCase) })
-    $runtimeFiles = @(Get-ChildItem -LiteralPath (Join-Path $layoutRoot 'runtime') -File -Recurse)
-    Assert-Test -Condition ([int] $metadata.layoutVersion -eq 3) -Message 'layoutVersion differs'
-    Assert-Test -Condition ([string] $metadata.deploymentModel -ceq 'launcher-runtime-folder') -Message 'deploymentModel differs'
-    Assert-Test -Condition ([string] $metadata.rootEntry -ceq 'AIPromptManager.exe') -Message 'rootEntry differs'
-    Assert-Test -Condition ([string] $metadata.innerExecutable -ceq 'runtime/AIPromptManager.exe') -Message 'innerExecutable differs'
-    Assert-Test -Condition ([int] $metadata.fileCount -eq $assetFiles.Count) -Message 'fileCount includes or misses files'
-    Assert-Test -Condition ([int] $metadata.runtimeFileCount -eq $runtimeFiles.Count) -Message 'runtimeFileCount differs'
-    Assert-Test -Condition ([int] $metadata.excludedPdbCount -eq 0) -Message 'final PDB count is not zero'
-    Assert-Test -Condition (@(Compare-Object $projectFingerprint @(Get-ProjectFingerprint $projectRoot)).Count -eq 0) -Message 'Project user data changed'
-    foreach ($line in [System.IO.File]::ReadAllLines((Join-Path $layoutRoot 'SHA256SUMS.txt'))) {
-        Assert-Test -Condition ($line.IndexOf('\') -lt 0) -Message 'checksum path was not slash-normalized'
-        Assert-Test -Condition ($line -notlike '*Project/*') -Message 'Project user data entered checksums'
+        $script:Arguments = @($Arguments)
+        $publishArgs = @($Arguments | Where-Object { $_ -like '/p:PublishDir=*' })
+        if ($publishArgs.Count -ne 1) { throw 'Fake MSBuild did not receive one PublishDir.' }
+        Write-FakePublish $publishArgs[0].Substring('/p:PublishDir='.Length) $script:Mode
     }
 
-    $stableChecksumHash = (Get-FileHash -LiteralPath $stagedChecksumPath -Algorithm SHA256).Hash
-    $stableMetadataHash = (Get-FileHash -LiteralPath $metadataPath -Algorithm SHA256).Hash
+    $output = Join-Path $workspace 'artifacts unicode [#]'
+    Invoke-PortablePackaging $scripts $workspace $output -NoRestore
+    $zip = Join-Path $output 'AIPromptManager-1.2.0-win-x64-portable.zip'
+    $sha = "$zip.sha256"
+    $metadataPath = Join-Path $output 'package-metadata.json'
+    foreach ($path in @($zip, $sha, $metadataPath)) {
+        Assert-True (Test-Path -LiteralPath $path -PathType Leaf) "missing $path"
+    }
+    foreach ($argument in @('/t:Publish', '/p:PublishProfile=win-x64',
+            '/p:Configuration=Release', '/p:Platform=x64', '/p:RuntimeIdentifier=win-x64',
+            '/p:Restore=false')) {
+        Assert-True ($script:Arguments -contains $argument) "missing MSBuild argument $argument"
+    }
+    Assert-True (@($script:Arguments | Where-Object { $_ -like '/p:Aipm*' }).Count -eq 0) `
+        'obsolete custom property was supplied'
 
-    $invalidCases = @(
-        @{ Name = 'multiple delimiter'; Lines = @("$launcherSource|runtime/A.exe|extra"); Pattern = '*exactly one*' },
-        @{ Name = 'target traversal'; Lines = @("$launcherSource|runtime\..\escape.exe"); Pattern = '*Unsafe slash-relative*' },
-        @{ Name = 'Project mapping'; Lines = @("$launcherSource|Project\project.json"); Pattern = '*Project user-data*' },
-        @{ Name = 'duplicate normalized target'; Lines = @(
-                "$launcherSource|runtime\Same.exe",
-                "$innerSource|runtime/same.exe"); Pattern = '*duplicate target*' }
-    )
-    foreach ($case in $invalidCases) {
-        Write-Manifest -Path $manifestPath -Lines $case.Lines
-        Assert-Rejected -Action {
-            & $script:ChecksumWriter -InputManifestPath $manifestPath -OutputPath $stagedChecksumPath
-        } -Pattern $case.Pattern -Message "writer accepted $($case.Name)"
-        Assert-Test -Condition ((Get-FileHash -LiteralPath $stagedChecksumPath -Algorithm SHA256).Hash -ceq $stableChecksumHash) -Message "writer changed checksum after $($case.Name)"
+    $names = @(Get-ZipNames $zip)
+    foreach ($name in @('AIPromptManager.exe', 'AIPromptManager.dll', 'AIPromptManager.pri',
+            'AIPromptManager.deps.json', 'AIPromptManager.runtimeconfig.json', 'README.md', 'LICENSE.txt')) {
+        Assert-True ($names -ccontains $name) "missing ZIP root entry $name"
+    }
+    Assert-True (@($names | Where-Object { $_ -match '(^|/)runtime/' }).Count -eq 0) `
+        'obsolete singular subdirectory entered ZIP'
+    Assert-True (@($names | Where-Object { [System.IO.Path]::GetExtension($_) -ieq '.pdb' }).Count -eq 0) `
+        'PDB entered ZIP'
+
+    $hash = Get-Sha256 $zip
+    Assert-True ([System.IO.File]::ReadAllText($sha).Trim() -ceq
+        "$hash  $([System.IO.Path]::GetFileName($zip))") 'external SHA mismatch'
+    $metadata = [System.IO.File]::ReadAllText($metadataPath) | ConvertFrom-Json
+    Assert-True ([int] $metadata.schemaVersion -eq 4) 'schemaVersion mismatch'
+    Assert-True ([int] $metadata.layoutVersion -eq 4) 'layoutVersion mismatch'
+    Assert-True ([string] $metadata.deploymentModel -ceq 'sdk-self-contained-folder') 'model mismatch'
+    Assert-True ([string] $metadata.rootEntry -ceq 'AIPromptManager.exe') 'rootEntry mismatch'
+    Assert-True ($null -eq $metadata.innerExecutable) 'innerExecutable is not null'
+    Assert-True ([int] $metadata.fileCount -eq $names.Count) 'fileCount mismatch'
+    Assert-True ([string] $metadata.sha256 -ceq $hash) 'metadata SHA mismatch'
+
+    Assert-Rejected { Invoke-PortablePackaging $scripts $workspace $output -NoRestore } `
+        '*Use -Force*' 'existing outputs were replaced without Force'
+
+    foreach ($case in @(
+            @{ Mode = 'Pdb'; Name = 'PDB' }, @{ Mode = 'UserData'; Name = 'user data' },
+            @{ Mode = 'Obsolete'; Name = 'obsolete directory' }, @{ Mode = 'Source'; Name = 'source' },
+            @{ Mode = 'Providers'; Name = 'provider data' }, @{ Mode = 'Bin'; Name = 'bin output' },
+            @{ Mode = 'Obj'; Name = 'obj output' })) {
+        $script:Mode = $case.Mode
+        $caseOutput = Join-Path $workspace ("reject-" + $case.Mode)
+        Assert-Rejected { Invoke-PortablePackaging $scripts $workspace $caseOutput -NoRestore } `
+            '*Forbidden*' "accepted $($case.Name) pollution"
+        Assert-True (@(Get-ChildItem $caseOutput -Filter '*.zip' -File -ErrorAction SilentlyContinue).Count -eq 0) `
+            "committed ZIP after rejecting $($case.Name)"
+    }
+    $script:Mode = 'Valid'
+
+    $lock = [System.IO.File]::Open((Join-Path $output '.publish-portable.lock'),
+        [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+    try {
+        Assert-Rejected { Invoke-PortablePackaging $scripts $workspace $output -NoRestore -Force } `
+            '*Another portable packaging process*' 'exclusive lock was ignored'
+    }
+    finally { $lock.Dispose() }
+
+    Invoke-PortablePackaging $scripts $workspace $output -NoRestore -Force
+    Assert-True (Test-Path -LiteralPath $zip -PathType Leaf) 'Force did not replace final ZIP'
+
+    $transaction = Join-Path $script:TestRoot 'transaction'
+    $newRoot = Join-Path $transaction 'new'
+    $finalRoot = Join-Path $transaction 'final'
+    $runRoot = Join-Path $transaction 'run'
+    New-Item -ItemType Directory -Path $newRoot -Force | Out-Null
+    New-Item -ItemType Directory -Path $finalRoot -Force | Out-Null
+    New-Item -ItemType Directory -Path $runRoot -Force | Out-Null
+    $newFiles = @(); $finalFiles = @()
+    foreach ($name in @('package.zip', 'package.zip.sha256', 'package-metadata.json')) {
+        $newPath = Join-Path $newRoot $name
+        $finalPath = Join-Path $finalRoot $name
+        Write-Text $newPath "new:$name"
+        Write-Text $finalPath "old:$name"
+        $newFiles += $newPath; $finalFiles += $finalPath
+    }
+    Assert-Rejected {
+        Commit-Assets $newFiles $finalFiles (Join-Path $runRoot 'backup') $runRoot {
+            throw 'injected validation failure'
+        }
+    } '*injected validation failure*' 'transaction validation failure was hidden'
+    foreach ($path in $finalFiles) {
+        Assert-True ([System.IO.File]::ReadAllText($path) -ceq
+            "old:$([System.IO.Path]::GetFileName($path))") "rollback did not restore $path"
     }
 
-    $sourceCodePath = Join-Path $sourceRoot 'renamed-source.cs'
-    Write-TestText -Path $sourceCodePath -Text 'source content'
-    Write-Manifest -Path $manifestPath -Lines @("$sourceCodePath|runtime/renamed.dll")
-    Assert-Rejected -Action {
-        & $script:ChecksumWriter -InputManifestPath $manifestPath -OutputPath $stagedChecksumPath
-    } -Pattern '*source or build file*' -Message 'writer accepted renamed source code'
+    Assert-Rejected { Invoke-PortablePackaging $scripts $workspace (Split-Path -Parent $workspace) -NoRestore } `
+        '*dedicated child*' 'output boundary accepted an external path'
 
-    $tamperedPath = Join-Path $layoutRoot 'runtime\coreclr.dll'
-    $originalTamperedBytes = [System.IO.File]::ReadAllBytes($tamperedPath)
-    Write-TestText -Path $tamperedPath -Text 'tampered'
-    Assert-Rejected -Action {
-        & $script:LayoutValidator -LayoutDirectory $layoutRoot -MetadataPath $metadataPath
-    } -Pattern '*Checksum verification failed*' -Message 'validator accepted checksum mismatch'
-    Assert-Test -Condition ((Get-FileHash -LiteralPath $metadataPath -Algorithm SHA256).Hash -ceq $stableMetadataHash) -Message 'failed validation changed metadata'
-    [System.IO.File]::WriteAllBytes($tamperedPath, $originalTamperedBytes)
-
-    $pdbPath = Join-Path $layoutRoot 'runtime\leaked.pdb'
-    Write-TestText -Path $pdbPath -Text 'symbols'
-    Assert-Rejected -Action {
-        & $script:LayoutValidator -LayoutDirectory $layoutRoot -MetadataPath $metadataPath
-    } -Pattern '*PDB path*' -Message 'validator accepted runtime PDB'
-    Remove-Item -LiteralPath $pdbPath -Force
-
-    Write-TestText -Path (Join-Path $projectRoot 'later user file.txt') -Text 'new mutable user data'
-    & $script:LayoutValidator -LayoutDirectory $layoutRoot -MetadataPath $metadataPath | Out-Null
-    Assert-Test -Condition ((Get-FileHash -LiteralPath $metadataPath -Algorithm SHA256).Hash -ceq $stableMetadataHash) -Message 'Project user data affected metadata'
-
-    Write-Host "PASS: PowerShell $($PSVersionTable.PSVersion); parser, delimiter protocol, Unicode/special paths, slash normalization, duplicate/traversal/pollution rejection, Project exclusion, checksums, and metadata v3."
+    Write-Host "PASS: PowerShell $($PSVersionTable.PSVersion); isolated fake Publish, flat ZIP, .NET SHA-256, v4 metadata, pollution rejection, lock, Force, rollback, and boundary."
 }
 finally {
     if (Test-Path -LiteralPath $script:TestRoot) {
-        $fullRoot = [System.IO.Path]::GetFullPath($script:TestRoot)
-        if (-not ([System.IO.Path]::GetFileName($fullRoot)).StartsWith(
-                $script:TestPrefix,
-                [System.StringComparison]::Ordinal)) {
-            throw "Refusing to clean unexpected test root: $fullRoot"
-        }
-        Remove-Item -LiteralPath $fullRoot -Recurse -Force
+        $full = [System.IO.Path]::GetFullPath($script:TestRoot)
+        if (-not [System.IO.Path]::GetFileName($full).StartsWith($script:Prefix,
+                [System.StringComparison]::Ordinal)) { throw "Unsafe cleanup root: $full" }
+        Remove-Item -LiteralPath $full -Recurse -Force
     }
 }

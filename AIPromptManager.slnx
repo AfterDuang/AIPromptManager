@@ -10,8 +10,4 @@
     <Platform Solution="*|ARM64" Project="ARM64" />
     <Deploy />
   </Project>
-  <Project Path="AppHost/AppHost.vcxproj" Id="2191936f-c6b8-4558-8b9e-586309b7b133">
-    <Build Solution="*|x86" Project="false" />
-    <Build Solution="*|ARM64" Project="false" />
-  </Project>
 </Solution>
